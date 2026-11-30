@@ -527,8 +527,14 @@ class PaymentController extends Controller
             ]);
             $membership = $existing;
         } else {
-            $expiry = now()->addMonths($tier->duration_months ?? 12)->toDateString();
-
+            // Leave expiry_date null on a fresh pending row. Stamping it on
+            // checkout — before PayFast confirms — makes membershipStatus()
+            // read the row as Active, which hides the Pay Now button on
+            // /my-membership and makes joinMembership bounce the shooter
+            // with "You already have an active membership". The ITN handler
+            // in handleSuccessfulPayment() writes the correct window once
+            // payment lands. (Same reasoning as the existing-row branch
+            // above; reproduced by SAPRF 2160, 2026-11-24.)
             $membership = Membership::create([
                 'user_id' => $user->id,
                 'saprf_number' => Membership::nextSaprfNumber(),
@@ -537,7 +543,6 @@ class PaymentController extends Controller
                 'status' => 'pending',
                 'payment_status' => 'unpaid',
                 'start_date' => now()->toDateString(),
-                'expiry_date' => $expiry,
             ]);
         }
 
