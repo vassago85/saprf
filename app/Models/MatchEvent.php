@@ -312,12 +312,29 @@ class MatchEvent extends Model
     // ── Computed Accessors ──
 
     /**
-     * Display name for the match director: the scraped/entered MD name when
-     * present, otherwise the account that owns the match.
+     * Display name for the match director. Returns the confirmed MD name, or
+     * null when none is set. We intentionally do NOT fall back to the account
+     * that created the match: console seeds and staff accounts (e.g. "SAPRF
+     * Developer", "SAPRF Admin") would otherwise bleed onto every un-staffed
+     * card as if they were directing the event. Placeholder tokens the seeds
+     * use ("To be confirmed", "TBC", "TBD") also resolve to null so the card
+     * can simply hide the MD line until a real director is assigned.
      */
     protected function directorName(): Attribute
     {
-        return Attribute::get(fn () => $this->match_director ?: $this->creator?->name);
+        return Attribute::get(function (): ?string {
+            $raw = is_string($this->match_director) ? trim($this->match_director) : '';
+            if ($raw === '') {
+                return null;
+            }
+
+            $placeholders = ['to be confirmed', 'tbc', 'tbd', 'n/a', 'na'];
+            if (in_array(mb_strtolower($raw), $placeholders, true)) {
+                return null;
+            }
+
+            return $raw;
+        });
     }
 
     /**
@@ -440,6 +457,16 @@ class MatchEvent extends Model
             }
             if ($this->registration_close_date && $this->registration_close_date->isPast()) {
                 return 'closed';
+            }
+            // A match with a future opening date is "pre-open" — entries have
+            // not started yet. Takes priority over the capacity check (a cap
+            // isn't meaningful before entries are open) but sits below the
+            // terminal states above, so a manual cancellation / completed /
+            // past-close still wins. isRegistrationOpen()/isWaitlistOpen()
+            // both derive from this accessor and continue to return false
+            // in the upcoming state — the entry-form gate is unchanged.
+            if ($this->registration_open_date && $this->registration_open_date->isFuture()) {
+                return 'upcoming';
             }
             if ($this->isFull()) {
                 return $this->waitlist_enabled ? 'waitlist' : 'full';

@@ -3,11 +3,13 @@
     truth for management rights and MD payouts) and keeps the display
     label (`match_director`) in sync.
 
-    The "Current" line below is intentionally derived from `director_name`
-    (the accessor that returns `match_director ?: creator?->name`) rather
-    than `creator?->name`. The old show page did it the other way around,
-    which produced the "shows SAPRF Developer while MD is Hendrie Brink"
-    confusion whenever the creating account differed from the actual MD.
+    The "Current" line below renders `director_name` (the confirmed MD
+    name, or null) with an em-dash fallback, and prints the owning
+    account on its own line underneath. Previously the accessor would
+    fall back to `creator?->name`, which produced the "shows SAPRF
+    Developer while MD is Hendrie Brink" confusion whenever the
+    creating account differed from the actual MD. The accessor now
+    returns null in that case so the two values can't be confused.
 --}}
 <div class="rounded-xl border border-stone-200 bg-white p-5"
      x-data="changeDirectorPanel({

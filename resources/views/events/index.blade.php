@@ -259,7 +259,12 @@
                                             </td>
                                             @if($showSpotsColumn)
                                                 <td class="px-4 py-3 text-right whitespace-nowrap hidden md:table-cell">
-                                                    @if($match->max_competitors)
+                                                    {{-- The entry count only means something while entries
+                                                         are being taken. Suppress it for pre-open rows so
+                                                         the table matches the card. --}}
+                                                    @if(in_array($match->registration_status, ['upcoming', 'setup_incomplete'], true))
+                                                        <span class="font-mono text-stone-300">—</span>
+                                                    @elseif($match->max_competitors)
                                                         <span class="font-mono text-stone-700">{{ $match->confirmedRegistrationCount() }}/{{ $match->max_competitors }}</span>
                                                     @else
                                                         <span class="font-mono text-stone-700">{{ $match->confirmedRegistrationCount() }}</span>
@@ -267,19 +272,18 @@
                                                 </td>
                                             @endif
                                             <td class="hidden px-4 py-3 sm:table-cell">
-                                                @if($match->status === 'open')
-                                                    <span class="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-600/20">Open</span>
-                                                @elseif($match->status === 'completed')
-                                                    <span class="inline-flex items-center rounded-full bg-stone-100 px-2 py-0.5 text-[11px] font-semibold text-stone-600 ring-1 ring-inset ring-stone-400/20">Completed</span>
-                                                @elseif($match->status === 'draft')
-                                                    <span class="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 ring-1 ring-inset ring-amber-600/20">Draft</span>
+                                                {{-- Use the same registration-status chip the cards render, so
+                                                     the Table and Cards views don't disagree about whether a
+                                                     match is open, pre-open, closed, or completed. --}}
+                                                @if($match->status !== 'completed')
+                                                    <x-status-chip :status="$match->registration_status" :close-date="$match->registration_close_date" />
                                                 @else
-                                                    <span class="inline-flex items-center rounded-full bg-stone-50 px-2 py-0.5 text-[11px] font-semibold text-stone-500 ring-1 ring-inset ring-stone-400/20">{{ ucfirst($match->status) }}</span>
+                                                    <x-status-chip status="completed" />
                                                 @endif
                                             </td>
                                             <td class="px-4 py-3 text-right whitespace-nowrap">
                                                 <a href="{{ url('/events/' . $match->id) }}" class="text-emerald-700 hover:text-emerald-900 font-semibold text-xs">
-                                                    {{ $match->status === 'open' ? 'Register' : 'View' }} &rarr;
+                                                    {{ $match->registration_status === 'open' ? 'Enter' : 'View' }} &rarr;
                                                 </a>
                                             </td>
                                         </tr>

@@ -204,7 +204,11 @@ it('backfills the match director onto a pre-existing PRS match without touching 
         'season' => '2026', 'match_date' => '2026-02-01', 'status' => 'completed',
         'created_by' => $this->creator->id, 'published' => true, 'match_director' => null,
     ]);
-    expect($pre->director_name)->toBe('Dev Owner'); // falls back to the owning account
+    // director_name must NOT leak the owning account onto public cards —
+    // console seeds and staff accounts would otherwise read as "MD: SAPRF
+    // Developer" everywhere. Until a real MD is set, it reads as null and
+    // the card hides the line.
+    expect($pre->director_name)->toBeNull();
 
     $this->artisan('prs:import-scraped', ['--dir' => $this->rel])->assertOk();
 

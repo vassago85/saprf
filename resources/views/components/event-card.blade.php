@@ -11,6 +11,23 @@
         : null;
     $userReg = auth()->check() ? $match->userRegistration(auth()->user()) : null;
 
+    // The entry count only tells shooters something useful while entries are
+    // actively being taken. Before they open (upcoming / setup_incomplete)
+    // the "0 entries" line is misleading, and once they close the count is
+    // noise next to the "Entries closed" message.
+    $showEntryCount = in_array($regStatus, ['open', 'waitlist', 'full'], true);
+
+    // Pre-open copy for the CTA area. `registration_open_date` is `date`-cast
+    // so we only have the day — no time column exists yet. The brief's
+    // "Entries open 5 Feb at 09:00 SAST" wording hooks in here once a
+    // separate open-time column ships.
+    $entriesOpenLine = null;
+    if ($regStatus === 'upcoming' && $match->registration_open_date) {
+        $entriesOpenLine = 'Entries open '.$match->registration_open_date->format('j M');
+    } elseif (in_array($regStatus, ['upcoming', 'setup_incomplete'], true)) {
+        $entriesOpenLine = 'Entries not open yet';
+    }
+
     // Phase 2.4 + 4.7: top-ranked shooter per division. Scores arrive sorted
     // by overall_rank (publicIndex eager-load), so grouping and taking the
     // first per division yields the winner in each. Rows without a division
@@ -176,8 +193,10 @@
             </div>
         @endif
 
-        {{-- Entry count (confirmed + pending); progress bar only when a cap is set --}}
-        @if($regStatus !== 'closed' && $match->status !== 'completed')
+        {{-- Entry count (confirmed + pending); progress bar only when a cap is set.
+             Only shown while entries are actively being taken — a pre-open or
+             closed match surfaces its status in the CTA area instead. --}}
+        @if($showEntryCount)
             @php
                 $filled = $match->confirmedRegistrationCount();
                 $hasCap = (bool) $match->max_competitors;
@@ -232,7 +251,10 @@
             </div>
         @endif
 
-        {{-- CTA row --}}
+        {{-- CTA row. One authoritative state per card: an action button when
+             the shooter can do something (enter, join waitlist, view entry,
+             view results, live scores), otherwise a quiet line that says
+             what's happening without duplicating the status chip above. --}}
         <div class="flex items-center gap-2">
             @if($userReg)
                 <a href="{{ route('registrations.show', $userReg) }}"
@@ -242,17 +264,13 @@
             @elseif($regStatus === 'open')
                 <a href="{{ auth()->check() ? url('/events/' . $match->id . '/register') : route('login', ['redirect' => url('/events/' . $match->id . '/register')]) }}"
                    class="flex-1 text-center px-4 py-2 rounded-xl bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 transition shadow-sm">
-                    Register
+                    Enter match
                 </a>
             @elseif($regStatus === 'waitlist')
                 <a href="{{ auth()->check() ? url('/events/' . $match->id . '/register') : route('login') }}"
                    class="flex-1 text-center px-4 py-2 rounded-xl bg-amber-50 text-amber-700 text-sm font-semibold ring-1 ring-inset ring-amber-200 hover:bg-amber-100 transition">
-                    Join Waitlist
+                    Join waitlist
                 </a>
-            @elseif($regStatus === 'upcoming')
-                <span class="flex-1 text-center px-4 py-2 rounded-xl bg-stone-50 text-stone-400 text-sm font-medium ring-1 ring-inset ring-stone-200 cursor-default">
-                    Opens {{ $match->registration_open_date?->format('j M') ?? 'Soon' }}
-                </span>
             @elseif($match->isDueForImpactLiveSync())
                 <a href="{{ url('/events/' . $match->id) }}"
                    class="flex-1 text-center px-4 py-2 rounded-xl bg-rose-50 text-rose-700 text-sm font-semibold ring-1 ring-inset ring-rose-200 hover:bg-rose-100 transition">
@@ -261,15 +279,23 @@
             @elseif($match->status === 'completed')
                 <a href="{{ url('/events/' . $match->id) }}"
                    class="flex-1 text-center px-4 py-2 rounded-xl bg-stone-50 text-stone-600 text-sm font-semibold ring-1 ring-inset ring-stone-200 hover:bg-stone-100 transition">
-                    View Results
+                    View results
                 </a>
-            @elseif($regStatus === 'setup_incomplete')
-                <span class="flex-1 text-center px-4 py-2 rounded-xl bg-stone-50 text-stone-400 text-sm font-medium ring-1 ring-inset ring-stone-200 cursor-default">
-                    Not Open Yet
+            @elseif(in_array($regStatus, ['upcoming', 'setup_incomplete'], true))
+                <span class="flex-1 text-center px-4 py-2 rounded-xl bg-stone-50 text-stone-500 text-sm font-medium ring-1 ring-inset ring-stone-200 cursor-default">
+                    {{ $entriesOpenLine ?? 'Entries not open yet' }}
+                </span>
+            @elseif($regStatus === 'full')
+                <span class="flex-1 text-center px-4 py-2 rounded-xl bg-stone-50 text-stone-500 text-sm font-medium ring-1 ring-inset ring-stone-200 cursor-default">
+                    Full
+                </span>
+            @elseif($regStatus === 'cancelled')
+                <span class="flex-1 text-center px-4 py-2 rounded-xl bg-stone-50 text-stone-500 text-sm font-medium ring-1 ring-inset ring-stone-200 cursor-default">
+                    Cancelled
                 </span>
             @else
-                <span class="flex-1 text-center px-4 py-2 rounded-xl bg-stone-50 text-stone-400 text-sm font-medium ring-1 ring-inset ring-stone-200 cursor-default">
-                    Registration Closed
+                <span class="flex-1 text-center px-4 py-2 rounded-xl bg-stone-50 text-stone-500 text-sm font-medium ring-1 ring-inset ring-stone-200 cursor-default">
+                    Entries closed
                 </span>
             @endif
 
