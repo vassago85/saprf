@@ -5,6 +5,7 @@ use App\Models\MatchEvent;
 use App\Models\Province;
 use App\Models\User;
 use Carbon\Carbon;
+use Illuminate\Testing\TestResponse;
 
 /**
  * /api/v1/events/feed is read by partner calendars (shootingsports.co.za).
@@ -13,9 +14,17 @@ use Carbon\Carbon;
  */
 beforeEach(function () {
     seedRoles();
+    config(['services.partner_feed.token' => 'test-partner-feed-token']);
     $this->province = Province::firstOrCreate(['name' => 'North West'], ['abbreviation' => 'NW']);
     $this->creator = User::factory()->create();
 });
+
+function feedRequest(): TestResponse
+{
+    return test()
+        ->withHeader('Authorization', 'Bearer test-partner-feed-token')
+        ->getJson('/api/v1/events/feed');
+}
 
 function makeFeedMatch(array $overrides = []): MatchEvent
 {
@@ -37,7 +46,7 @@ function makeFeedMatch(array $overrides = []): MatchEvent
 
 function feedRow(MatchEvent $match): ?array
 {
-    $rows = test()->getJson('/api/v1/events/feed')->assertOk()->json('data');
+    $rows = feedRequest()->assertOk()->json('data');
 
     return collect($rows)->firstWhere('id', $match->id);
 }
@@ -133,4 +142,28 @@ it('leaves out drafts and the day-1 provincial copy of a two-day national', func
     expect(feedRow($national))->not->toBeNull()
         ->and(feedRow($draft))->toBeNull()
         ->and(feedRow($dayOne))->toBeNull();
+});
+
+it('refuses a request with no bearer token', function () {
+    makeFeedMatch();
+
+    $this->getJson('/api/v1/events/feed')
+        ->assertUnauthorized()
+        ->assertJsonMissing(['data']);
+});
+
+it('refuses a request with the wrong bearer token', function () {
+    makeFeedMatch();
+
+    $this->withHeader('Authorization', 'Bearer not-the-right-token')
+        ->getJson('/api/v1/events/feed')
+        ->assertUnauthorized()
+        ->assertJsonMissing(['data']);
+});
+
+it('refuses every request when no partner feed token is configured on the server', function () {
+    config(['services.partner_feed.token' => null]);
+    makeFeedMatch();
+
+    feedRequest()->assertUnauthorized();
 });

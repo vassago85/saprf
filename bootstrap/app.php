@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Middleware\EnsureActiveMember;
+use App\Http\Middleware\EnsurePartnerFeedToken;
 use App\Http\Middleware\EnsureProfileComplete;
 use App\Http\Middleware\ForcePasswordChange;
 use App\Http\Middleware\RedirectToCanonicalHost;
@@ -33,6 +34,8 @@ return Application::configure(basePath: dirname(__DIR__))
             // record, kit trackers, dashboard stats) to active members
             // only. Non-members can still register for matches.
             'active_member' => EnsureActiveMember::class,
+            // Shared bearer token for the partner events feed.
+            'partner.feed' => EnsurePartnerFeedToken::class,
         ]);
 
         $middleware->appendToGroup('web', ForcePasswordChange::class);

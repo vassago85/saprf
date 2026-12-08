@@ -65,4 +65,14 @@ return [
         'secret' => env('TURNSTILE_SECRET'),
     ],
 
+    // Shared bearer token for the partner events feed
+    // (/api/v1/events/feed). Used by shootingsports.co.za's calendar
+    // importer. Leaving this blank closes the gate — every request to
+    // the feed is rejected, so a forgotten .env cannot accidentally
+    // expose the feed. Rotate by changing this value on the server and
+    // the partner at the same time.
+    'partner_feed' => [
+        'token' => env('PARTNER_FEED_TOKEN'),
+    ],
+
 ];
