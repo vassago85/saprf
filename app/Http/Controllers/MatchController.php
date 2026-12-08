@@ -2045,6 +2045,58 @@ class MatchController extends Controller
         return response()->json($matches);
     }
 
+    /**
+     * Upcoming published matches for partner calendars (shootingsports.co.za
+     * reads this instead of scraping the events table, which broke when the
+     * phone layout changed).
+     *
+     * The keys are a contract with other sites: add fields, never rename or
+     * remove one. Cancelled matches stay listed until their date passes so a
+     * partner can show the cancellation. Day-1 provincial siblings are left
+     * out, the same as on the public events list.
+     */
+    public function apiEventsFeed(): JsonResponse
+    {
+        $today = now()->startOfDay();
+
+        $matches = MatchEvent::query()
+            ->published()
+            ->whereNull('source_national_match_id')
+            ->where(function ($q) use ($today) {
+                $q->where('match_date', '>=', $today)
+                    ->orWhere(function ($q2) use ($today) {
+                        $q2->whereNotNull('match_end_date')
+                            ->where('match_end_date', '>=', $today);
+                    });
+            })
+            ->with(['province:id,name,abbreviation', 'club:id,name'])
+            ->orderBy('match_date')
+            ->orderBy('id')
+            ->get();
+
+        $filled = fn ($value): ?string => is_string($value) && trim($value) !== '' ? trim($value) : null;
+
+        return response()->json([
+            'data' => $matches->map(fn (MatchEvent $match): array => [
+                'id' => $match->id,
+                'name' => $match->name,
+                'url' => url('/events/'.$match->id),
+                'discipline' => $match->match_type,
+                'level' => $match->series_level,
+                'season' => $match->season,
+                'starts_on' => $match->match_date?->format('Y-m-d'),
+                'ends_on' => $match->isMultiDay() ? $match->match_end_date->format('Y-m-d') : null,
+                'status' => $match->status,
+                'registration_status' => $match->registration_status,
+                'province' => $match->province?->name,
+                'province_code' => $match->province?->abbreviation,
+                'venue_name' => $filled($match->venue_name),
+                'town' => $filled($match->city) ?? $filled($match->venue_location),
+                'host_club' => $match->club?->name,
+            ])->values(),
+        ]);
+    }
+
     // ──────────────────────────────────────────────────────────────────────
     // Family / Managed Account helpers
     // ──────────────────────────────────────────────────────────────────────

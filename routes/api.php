@@ -11,6 +11,7 @@ Route::prefix('v1')->group(function (): void {
     Route::get('/matches/upcoming', [MatchController::class, 'apiUpcoming']);
     Route::get('/matches/recent-results', [MatchController::class, 'apiRecentResults']);
     Route::get('/events/calendar', [MatchController::class, 'publicCalendarData']);
+    Route::get('/events/feed', [MatchController::class, 'apiEventsFeed']);
 
     Route::get('/firearm-makes', [FirearmReferenceController::class, 'searchMakes']);
     Route::get('/firearm-models', [FirearmReferenceController::class, 'searchModels']);
