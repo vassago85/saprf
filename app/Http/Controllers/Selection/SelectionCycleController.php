@@ -97,6 +97,43 @@ class SelectionCycleController extends Controller
             ->download($filename);
     }
 
+    /**
+     * On-screen list of shooters who have met every eligibility and
+     * participation criterion except the Eligibility to Compete declaration.
+     * Use this to chase outstanding declarations before the panel locks.
+     */
+    public function declarationOutstanding(SelectionCycle $cycle, SelectionQualificationReport $report): View
+    {
+        Gate::authorize('view', $cycle);
+
+        return view('selection.reports.declaration-outstanding', [
+            'cycle' => $cycle,
+            'report' => $report->declarationShortlist($cycle),
+            'generatedAt' => now(),
+        ]);
+    }
+
+    public function declarationOutstandingPdf(SelectionCycle $cycle, SelectionQualificationReport $report): Response
+    {
+        Gate::authorize('view', $cycle);
+
+        $built = $report->declarationShortlist($cycle);
+        $filename = 'SAPRF-'.$cycle->series.'-'.$cycle->season.'-declarations-outstanding.pdf';
+
+        return Pdf::loadView('selection.reports.declaration-outstanding-pdf', [
+            'cycle' => $cycle,
+            'report' => $built,
+            'logo' => $this->pngDataUri(public_path('saprf-logo-black-text.png')),
+            'seriesLogo' => $cycle->series === 'PR22'
+                ? $this->pngDataUri(public_path('images/pr22-logo.png'))
+                : null,
+            'iprfLogo' => $this->pngDataUri(public_path('images/iprf-logo.png')),
+            'generatedAt' => now(),
+        ])
+            ->setPaper('a4', 'landscape')
+            ->download($filename);
+    }
+
     public function edit(SelectionCycle $cycle): View
     {
         Gate::authorize('update', $cycle);

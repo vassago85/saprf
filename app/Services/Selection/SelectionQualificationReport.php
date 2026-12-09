@@ -105,6 +105,50 @@ class SelectionQualificationReport
     }
 
     /**
+     * Selector working paper narrowed to shooters whose only outstanding gap
+     * is the Eligibility to Compete declaration. Same shape as build(); any
+     * division that ends up with no remaining shooters is dropped and the
+     * summary is recomputed for this subset.
+     *
+     * @return array{
+     *     summary: array{qualified: int, declaration_outstanding: int, divisions: int},
+     *     divisions: list<array{name: string, shooters: list<array<string, mixed>>}>
+     * }
+     */
+    public function declarationShortlist(SelectionCycle $cycle): array
+    {
+        $full = $this->build($cycle);
+
+        $divisions = [];
+        $outstanding = 0;
+        foreach ($full['divisions'] as $division) {
+            $shooters = array_values(array_filter(
+                $division['shooters'],
+                fn (array $shooter) => ($shooter['status'] ?? null) === 'declaration_outstanding',
+            ));
+
+            if ($shooters === []) {
+                continue;
+            }
+
+            $outstanding += count($shooters);
+            $divisions[] = [
+                'name' => $division['name'],
+                'shooters' => $shooters,
+            ];
+        }
+
+        return [
+            'summary' => [
+                'qualified' => 0,
+                'declaration_outstanding' => $outstanding,
+                'divisions' => count($divisions),
+            ],
+            'divisions' => $divisions,
+        ];
+    }
+
+    /**
      * @param  Collection<int, SelectionAthlete>  $athletes
      * @return Collection<int|string, Collection<int, Score>>
      */

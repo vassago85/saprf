@@ -1150,6 +1150,8 @@ Route::middleware(['auth', 'verified', 'profile.complete'])->group(function (): 
             Route::post('/cycles', [SelectionCycleController::class, 'store'])->name('cycles.store');
             Route::get('/cycles/{cycle}', [SelectionCycleController::class, 'show'])->name('cycles.show');
             Route::get('/cycles/{cycle}/qualification-report', [SelectionCycleController::class, 'qualificationReport'])->name('cycles.qualification-report');
+            Route::get('/cycles/{cycle}/declarations-outstanding', [SelectionCycleController::class, 'declarationOutstanding'])->name('cycles.declarations-outstanding');
+            Route::get('/cycles/{cycle}/declarations-outstanding.pdf', [SelectionCycleController::class, 'declarationOutstandingPdf'])->name('cycles.declarations-outstanding.pdf');
             Route::get('/cycles/{cycle}/edit', [SelectionCycleController::class, 'edit'])->name('cycles.edit');
             Route::put('/cycles/{cycle}', [SelectionCycleController::class, 'update'])->name('cycles.update');
 
