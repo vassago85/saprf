@@ -439,17 +439,28 @@ function mount(host, config) {
         </div>`;
     }
 
-    function expenseGrid(names, collection, profile) {
-        const header = '<span class="col-label">Cost line</span><span class="col-label">Once-off (R)</span><span class="col-label">Per day (R)</span><span class="col-label">Per attendee (R)</span>';
-        return `<div class="expense-grid">${header}${Object.entries(names).map(([key, label]) => {
+    function sectionSlug(label) {
+        return String(label || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    }
+
+    function expenseGrid(names, collection, profile, sectionLabel = '') {
+        const header = '<span class="col-label">Cost line</span><span class="col-label">Once-off (R)</span><span class="col-label">Per day (R)</span><span class="col-label">Per attendee (R)</span><span class="col-label col-total">Total (R)</span>';
+        const rows = Object.entries(names).map(([key, label]) => {
             const path = collection + '.' + key;
             const record = profile[collection][key] || {};
             return `<div class="cost-row"><span>${escapeHtml(label)}</span>
                 ${costInput('Once-off (R)', label + ' once-off cost', path + '.fixed', record.fixed)}
                 ${costInput('Per day (R)', label + ' cost per day', path + '.daily', record.daily)}
                 ${costInput('Per attendee (R)', label + ' cost per attendee', path + '.unit', record.unit)}
+                <output id="cost-total-${collection}-${key}" class="cost-total" aria-label="${escapeHtml(label + ' total')}">—</output>
             </div>`;
-        }).join('')}</div>`;
+        }).join('');
+        const footerId = sectionLabel ? `section-total-${collection}-${sectionSlug(sectionLabel)}` : '';
+        const footer = sectionLabel ? `<div class="cost-row cost-section-footer">
+            <span class="cost-section-footer-label">Section total</span>
+            <output id="${footerId}" class="cost-total section-total" aria-label="${escapeHtml(sectionLabel)} section total">—</output>
+        </div>` : '';
+        return `<div class="expense-grid">${header}${rows}${footer}</div>`;
     }
 
     // Dedicated grid for the SAPRF / Platform / PayFast deductions. These
@@ -553,7 +564,7 @@ function mount(host, config) {
                     <p class="help">Example: 4 range officers at R650 each for 2 days cost R5 200. Leave Paid days blank if you paid each person once.</p>
                     ${personnelGrid(profile.expenses)}
                 </details>
-                ${sections.map(([heading, names]) => `<details><summary>${escapeHtml(heading)}</summary>${expenseGrid(names, 'expenses', profile)}</details>`).join('')}
+                ${sections.map(([heading, names]) => `<details><summary>${escapeHtml(heading)}</summary>${expenseGrid(names, 'expenses', profile, heading)}</details>`).join('')}
                 <details><summary>SAPRF, platform and payment fees you paid</summary>
                     <p class="help">Pre-filled with the standard SAPRF (R50/paid shooter), Platform (R50/paid shooter) and PayFast (3% of entry fees) rates. Override any line that differs for this match — including R0 if the fee was waived.</p>
                     ${deductionsGrid(profile)}
@@ -586,6 +597,7 @@ function mount(host, config) {
         </div><aside class="panel live" id="live" aria-label="Match totals"></aside></div>
         <div class="step-actions">${nextButton(format)}</div>`;
         renderLive();
+        updateExpenseTotals();
     }
 
     function nextButton(format) {
@@ -598,6 +610,36 @@ function mount(host, config) {
         const next = nav[index + 1]?.id || 'review';
         const nextLabel = nav[index + 1]?.label || 'review';
         return `<button class="primary" type="button" data-nav="${next}">Continue to ${escapeHtml(nextLabel)}</button>`;
+    }
+
+    // Walks every operating-expense section and refreshes the per-row
+    // `<output class="cost-total">` and the per-section footer total.
+    // Called once at the end of renderProfile() to paint the initial
+    // values, then from applyEdit() on every profile-scope edit — cheap
+    // enough (~18 DOM writes) that we don't need to debounce.
+    function updateExpenseTotals() {
+        const format = formats.find(item => item.id === currentFormat);
+        if (!format) return;
+        const profile = currentProfile();
+        const attendance = attendanceFor(profile, format) || 0;
+        for (const [sectionLabel, names] of sections) {
+            let sectionTotal = 0;
+            let sectionHasValue = false;
+            for (const key of Object.keys(names)) {
+                const record = profile.expenses[key] || {};
+                const parts = ['fixed', 'daily', 'unit'].map(p => record[p]);
+                const anyEntered = parts.some(v => v !== '' && v != null);
+                const fixed = number(record.fixed) ?? 0;
+                const daily = number(record.daily) ?? 0;
+                const unit = number(record.unit) ?? 0;
+                const rowTotal = fixed + daily * format.days + unit * attendance;
+                if (anyEntered) { sectionTotal += rowTotal; sectionHasValue = true; }
+                const cell = $('cost-total-expenses-' + key);
+                if (cell) cell.textContent = anyEntered ? money(rowTotal) : '—';
+            }
+            const footer = $('section-total-expenses-' + sectionSlug(sectionLabel));
+            if (footer) footer.textContent = sectionHasValue ? money(sectionTotal) : '—';
+        }
     }
 
     const metricRow = (label, value) => `<div class="metric"><span>${escapeHtml(label)}</span><span>${escapeHtml(value)}</span></div>`;
@@ -834,6 +876,7 @@ function mount(host, config) {
         if (target !== state.respondent) {
             renderNav();
             if ($('live')) renderLive();
+            updateExpenseTotals();
         }
     }
 
