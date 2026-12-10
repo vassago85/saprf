@@ -311,13 +311,98 @@ it('zeros out PayFast gateway fees when directShare is 100 on a combined event',
     ]);
 
     $results = $calculator->calculateAll($payload);
-    $scenario = $results['profiles']['provincial_club']['disciplines']['CF']['scenario'];
+    $fees = $results['profiles']['provincial_club']['disciplines']['CF']['fees'];
 
-    // gatewayPaid is just mainPaid (10) because club paid bypass PayFast.
-    expect($scenario['gatewayPaid'])->toBe(10.0);
-    // SAPRF + platform still charge on both streams.
-    expect($scenario['federation'])->toBeGreaterThan(0);
-    expect($scenario['platform'])->toBeGreaterThan(0);
+    // SAPRF + Platform are a flat R50 per paid entry (20 paid × R50 = R1000),
+    // regardless of routing.
+    expect($fees['saprf'])->toBe(1000.0);
+    expect($fees['platform'])->toBe(1000.0);
+    // With directShare = 100 only the 10 provincial entries go through
+    // PayFast, so the "with direct club payments" row has a smaller total
+    // than the worst-case "all through PayFast" row.
+    expect($fees['withDirect']['total'])->toBeLessThan($fees['allPayFast']['total']);
+    expect($fees['withDirect']['payout'])->toBe(8.7); // provincial still settles → payout still charged
+});
+
+it('computes locked SAPRF, Platform and worst-case PayFast fees for the brief\u2019s combined example', function () {
+    // 30 provincial @ R800, 10 club @ R500, 10 free → paid revenue R29 000.
+    // Expected (per brief):
+    //  - All through PayFast: R1 167,90 (4,03%)
+    //  - With directShare = 100 %: R960,90 (3,31%)
+    $calculator = new MatchDirectorCostCalculator();
+    $payload = mdCostValidPayload(provincialProfile: [
+        'subtype' => 'combined',
+        'paidMain' => '30',
+        'feeMain' => '800',
+        'paidClub' => '10',
+        'feeClub' => '500',
+        'free' => '10',
+        'directShare' => '0',
+    ]);
+
+    $results = $calculator->calculateAll($payload);
+    $fees = $results['profiles']['provincial_club']['disciplines']['CF']['fees'];
+
+    expect($fees['paidEntryRevenue'])->toBe(29000.0);
+    expect($fees['paidEntries'])->toBe(40);
+    expect($fees['saprf'])->toBe(2000.0);   // 40 × R50
+    expect($fees['platform'])->toBe(2000.0); // 40 × R50
+
+    expect($fees['allPayFast']['total'])->toBe(1167.9);
+    expect($fees['allPayFast']['percentOfPaidRevenue'])->toBe(4.03);
+    expect($fees['allPayFast']['payout'])->toBe(8.7);
+
+    // Swap directShare to 100 %: club payments bypass PayFast, provincial
+    // still settles through it.
+    $payload['profiles']['provincial_club']['CF']['directShare'] = '100';
+    $results = $calculator->calculateAll($payload);
+    $fees = $results['profiles']['provincial_club']['disciplines']['CF']['fees'];
+
+    expect($fees['withDirect']['total'])->toBe(960.9);
+    expect($fees['withDirect']['percentOfPaidRevenue'])->toBe(3.31);
+    expect($fees['withDirect']['payout'])->toBe(8.7); // still a payout because provincial settles
+});
+
+it('charges no PayFast payout when every paid entry is collected outside PayFast', function () {
+    // Club-only match, directShare = 100 → nothing settles through PayFast.
+    $calculator = new MatchDirectorCostCalculator();
+    $payload = mdCostValidPayload(provincialProfile: [
+        'subtype' => 'club',
+        'paidMain' => '0',
+        'feeMain' => '0',
+        'paidClub' => '15',
+        'feeClub' => '300',
+        'directShare' => '100',
+    ]);
+
+    $results = $calculator->calculateAll($payload);
+    $fees = $results['profiles']['provincial_club']['disciplines']['CF']['fees'];
+
+    expect($fees['withDirect']['processing'])->toBe(0.0);
+    expect($fees['withDirect']['payout'])->toBe(0.0);
+    expect($fees['withDirect']['total'])->toBe(0.0);
+    expect($fees['withDirect']['percentOfPaidRevenue'])->toBe(0.0);
+    // SAPRF + Platform still bill the 15 paid club entries.
+    expect($fees['saprf'])->toBe(750.0);
+    expect($fees['platform'])->toBe(750.0);
+});
+
+it('leaves the PayFast percentage null when paid entry revenue is zero', function () {
+    // Free match: no paid entries, no paid revenue → % is undefined, UI
+    // must show a dash instead of dividing by zero.
+    $calculator = new MatchDirectorCostCalculator();
+    $payload = mdCostValidPayload(provincialProfile: [
+        'subtype' => 'provincial',
+        'paidMain' => '0',
+        'feeMain' => '0',
+        'free' => '20',
+    ]);
+
+    $results = $calculator->calculateAll($payload);
+    $fees = $results['profiles']['provincial_club']['disciplines']['CF']['fees'];
+
+    expect($fees['paidEntryRevenue'])->toBe(0.0);
+    expect($fees['allPayFast']['percentOfPaidRevenue'])->toBeNull();
 });
 
 it('requires an admin role to view the admin index', function () {
