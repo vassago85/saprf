@@ -50,6 +50,14 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->validateCsrfTokens(except: [
             'webhooks/payfast',
         ]);
+
+        // The MD cost survey's draft-resume cookie is a 64-char hex token
+        // that is never a secret on its own (the server stores only its
+        // SHA-256). Skipping encryption keeps the cookie value stable across
+        // browser restarts and makes the public survey easy to test.
+        $middleware->encryptCookies(except: [
+            'saprf_md_cost_draft',
+        ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         //

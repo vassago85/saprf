@@ -1,0 +1,808 @@
+<?php
+
+namespace App\Services\Surveys;
+
+/**
+ * Server-side validator + totals calculator for the Match Director Cost
+ * Survey. A faithful port of the pure helpers in the public HTML
+ * calculator (validation, attendanceFor, costModel, lineCost, paymentsFor,
+ * calculate). The client renders live totals from the same formulae, but
+ * the server recomputes from the raw `answers` on submit so the stored
+ * `results` is authoritative.
+ *
+ * Nothing here touches the DB or request state — pure functions in / pure
+ * data out so it can be exercised directly from Pest tests.
+ */
+final class MatchDirectorCostCalculator
+{
+    /** @var list<array{id: string, label: string, days: int}> */
+    public const FORMATS = [
+        ['id' => 'provincial_club', 'label' => 'Provincial / Club', 'days' => 1],
+        ['id' => 'national_1_day', 'label' => 'One-day national', 'days' => 1],
+        ['id' => 'national_2_day', 'label' => 'Two-day national', 'days' => 2],
+    ];
+
+    public const DISCIPLINE_LABELS = ['CF' => 'Centrefire (PRS)', 'PR22' => 'Rimfire (PR22)'];
+
+    public const PROVINCES = [
+        'Eastern Cape', 'Free State', 'Gauteng', 'KwaZulu-Natal', 'Limpopo',
+        'Mpumalanga', 'Northern Cape', 'North West', 'Western Cape',
+    ];
+
+    public const PERSONNEL_COSTS = [
+        'range_officers' => 'Range officers',
+        'scorers' => 'Scorers',
+        'stats' => 'Stats officer',
+        'setup' => 'Setup / breakdown',
+        'staff_travel' => 'Staff travel / accommodation',
+        'staff_meals' => 'Staff meals',
+        'md_pay' => 'Match director pay',
+    ];
+
+    /** @var array<string, array<string, string>> */
+    public const COST_SECTIONS = [
+        'Venue and facilities' => [
+            'range' => 'Range hire',
+            'venue' => 'Venue / hall hire',
+            'toilets' => 'Toilets / ablutions',
+            'medical' => 'Medical standby',
+        ],
+        'Logistics and provisions' => [
+            'fuel' => 'Fuel / transport / tolls',
+            'trailer' => 'Trailer hire',
+            'water' => 'Drinking water',
+            'breakfast' => 'Breakfast / refreshments',
+            'lunch' => 'Lunch',
+            'dinner' => 'Dinner / prize-giving',
+        ],
+        'Equipment and other' => [
+            'targets' => 'Targets / consumables',
+            'props_gongs_maintenance' => 'Props / gongs maintenance (paint, repair, replace)',
+            'equipment' => 'Other equipment hire / maintenance',
+            'prizes' => 'Trophies / prizes',
+            'other' => 'Other operating costs',
+        ],
+    ];
+
+    public const ACTUAL_DEDUCTIONS = [
+        'federation' => 'SAPRF',
+        'platform' => 'Platform',
+        'gateway' => 'Gateway / bank / payout fees',
+    ];
+
+    public const FIGURE_LABELS = [
+        'cashSponsor' => 'Cash sponsorship (R)',
+        'otherIncome' => 'Other event income (R)',
+        'capitalPropsGongs' => 'Props and gongs bought for this match (R)',
+        'capitalSpend' => 'Other capital purchases for this match (R)',
+    ];
+
+    /**
+     * Locked rates — not read from config so they always match the
+     * reference HTML and the brief's "preserve the locked SAPRF and
+     * platform rates" line. Changing one is a code change, not a settings
+     * toggle.
+     */
+    public const RATES = [
+        'federationFlat' => 50.0,
+        'platformFlat' => 50.0,
+        'federationClubPct' => 3.0,
+        'platformClubPct' => 3.0,
+        'cardPct' => 3.2,
+        'cardFixed' => 2.0,
+        'eftPct' => 2.0,
+        'eftFixed' => 2.0,
+        'gatewayVatPct' => 15.0,
+        'payout' => 8.7,
+    ];
+
+    /**
+     * Discipline codes implied by the `disciplines` field on the
+     * respondent block. `both` returns the ordered pair.
+     *
+     * @return list<string>
+     */
+    public static function activeDisciplines(string $disciplines): array
+    {
+        return $disciplines === 'both'
+            ? ['CF', 'PR22']
+            : [$disciplines === 'PR22' ? 'PR22' : 'CF'];
+    }
+
+    public static function formatDays(string $formatId): int
+    {
+        foreach (self::FORMATS as $format) {
+            if ($format['id'] === $formatId) {
+                return $format['days'];
+            }
+        }
+
+        return 1;
+    }
+
+    /**
+     * Formats the respondent said they host. Missing / malformed key
+     * falls back to Provincial / Club (the most common case); an explicit
+     * empty array survives so the validator can complain about it.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return list<array{id: string, label: string, days: int}>
+     */
+    public static function selectedFormats(array $payload): array
+    {
+        $respondent = is_array($payload['respondent'] ?? null) ? $payload['respondent'] : [];
+        $allIds = array_column(self::FORMATS, 'id');
+
+        if (! array_key_exists('formats', $respondent)) {
+            // Legacy / missing key — default to Provincial / Club so new
+            // drafts land on the most common case without breaking old ones.
+            $picked = ['provincial_club'];
+        } else {
+            $raw = is_array($respondent['formats']) ? $respondent['formats'] : [];
+            $picked = array_values(array_intersect($allIds, array_map('strval', $raw)));
+        }
+
+        return array_values(array_filter(
+            self::FORMATS,
+            static fn (array $f) => in_array($f['id'], $picked, true),
+        ));
+    }
+
+    /**
+     * Validate the whole submission. Returns the list of human-readable
+     * issues; empty list == safe to mark `status=submitted`.
+     *
+     * The structural checks here are strictly the server-side counterpart
+     * of the client's `validation()` function, with two additions
+     * demanded by the brief:
+     *   - every numeric field must be >= 0 (negatives rejected explicitly,
+     *     including `directShare`),
+     *   - respondent name must be at least two words.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return list<string>
+     */
+    public function validate(array $payload): array
+    {
+        $issues = [];
+
+        $respondent = is_array($payload['respondent'] ?? null) ? $payload['respondent'] : [];
+
+        $name = trim((string) ($respondent['name'] ?? ''));
+        if ($name === '') {
+            $issues[] = 'Enter your full name.';
+        } elseif (! self::hasAtLeastTwoWords($name)) {
+            $issues[] = 'Enter your full name — first name and surname.';
+        }
+
+        $organisation = trim((string) ($respondent['organisation'] ?? ''));
+        if ($organisation === '') {
+            $issues[] = 'Enter your club or organising group.';
+        }
+
+        $disciplines = (string) ($respondent['disciplines'] ?? '');
+        if (! in_array($disciplines, ['CF', 'PR22', 'both'], true)) {
+            $issues[] = 'Choose CF, PR22, or both disciplines.';
+        }
+
+        $profiles = is_array($payload['profiles'] ?? null) ? $payload['profiles'] : [];
+        $activeDisciplines = self::activeDisciplines($disciplines ?: 'CF');
+        $selectedFormats = self::selectedFormats($payload);
+
+        if ($selectedFormats === []) {
+            $issues[] = 'Pick at least one match format you host.';
+
+            return array_values(array_unique($issues));
+        }
+
+        $anyAnswered = false;
+        foreach ($selectedFormats as $format) {
+            $perFormat = is_array($profiles[$format['id']] ?? null) ? $profiles[$format['id']] : [];
+            foreach ($activeDisciplines as $code) {
+                $profile = is_array($perFormat[$code] ?? null) ? $perFormat[$code] : [];
+                $profileIssues = $this->validateProfile($profile, $format);
+                if ($profileIssues === [] && in_array($profile['basis'] ?? '', ['actual', 'estimated', 'na'], true)) {
+                    $anyAnswered = true;
+                }
+                foreach ($profileIssues as $issue) {
+                    $issues[] = $format['label'].' · '.$code.' — '.$issue;
+                }
+            }
+        }
+
+        if (! $anyAnswered) {
+            $issues[] = 'Answer at least one match type before submitting.';
+        }
+
+        return array_values(array_unique($issues));
+    }
+
+    /**
+     * @param  array<string, mixed>  $profile
+     * @param  array{id: string, label: string, days: int}  $format
+     * @return list<string>
+     */
+    private function validateProfile(array $profile, array $format): array
+    {
+        $basis = (string) ($profile['basis'] ?? '');
+        if ($basis === 'na') {
+            return [];
+        }
+
+        if ($basis === '') {
+            return ['Choose actual, estimated or not applicable.'];
+        }
+
+        if (! in_array($basis, ['actual', 'estimated'], true)) {
+            return ['Choose actual, estimated or not applicable.'];
+        }
+
+        $isProv = $format['id'] === 'provincial_club';
+        $subtype = (string) ($profile['subtype'] ?? '');
+        $hasMain = ! $isProv || in_array($subtype, ['provincial', 'combined'], true);
+        $hasClub = $isProv && in_array($subtype, ['club', 'combined'], true);
+
+        $issues = [];
+
+        $province = trim((string) ($profile['province'] ?? ''));
+        if ($province === '') {
+            $issues[] = 'Choose a province.';
+        } elseif (! in_array($province, self::PROVINCES, true)) {
+            $issues[] = 'Choose a valid province.';
+        }
+
+        if ($isProv && ! in_array($subtype, ['provincial', 'club', 'combined'], true)) {
+            $issues[] = 'Choose provincial, club or combined.';
+        }
+
+        $stages = self::toInt($profile['stages'] ?? null);
+        if ($stages === null || $stages < 1) {
+            $issues[] = 'Enter the number of stages.';
+        }
+
+        $free = self::toInt($profile['free'] ?? null);
+        if ($free === null) {
+            $issues[] = 'Enter free entries, including zero.';
+        }
+
+        if ($hasMain) {
+            $paidMain = self::toInt($profile['paidMain'] ?? null);
+            if ($paidMain === null) {
+                $issues[] = 'Enter paid '.($isProv ? 'provincial' : 'national').' entries, including zero.';
+            }
+            if ($paidMain !== null && $paidMain > 0) {
+                $feeMain = self::toFloat($profile['feeMain'] ?? null);
+                if ($feeMain === null || $feeMain <= 0) {
+                    $issues[] = 'Enter a positive average fee for paid '.($isProv ? 'provincial' : 'national').' entries.';
+                }
+            }
+        }
+
+        if ($hasClub) {
+            $paidClub = self::toInt($profile['paidClub'] ?? null);
+            if ($paidClub === null) {
+                $issues[] = 'Enter paid club entries, including zero.';
+            }
+            if ($paidClub !== null && $paidClub > 0) {
+                $feeClub = self::toFloat($profile['feeClub'] ?? null);
+                if ($feeClub === null || $feeClub <= 0) {
+                    $issues[] = 'Enter a positive average fee for paid club entries.';
+                }
+            }
+        }
+
+        $attendance = $this->attendanceFor($profile, $format);
+        if ($attendance === 0) {
+            $issues[] = 'Enter at least one paid or free attendee.';
+        }
+
+        if ($hasClub) {
+            $directShare = self::toFloat($profile['directShare'] ?? null);
+            if ($directShare === null || $directShare < 0 || $directShare > 100) {
+                $issues[] = 'Enter a direct club payment share from 0 to 100%.';
+            }
+        }
+
+        $moneyFields = array_keys(self::FIGURE_LABELS);
+        foreach ($moneyFields as $key) {
+            $raw = $profile[$key] ?? '';
+            if ($raw === '' || $raw === null) {
+                continue;
+            }
+            $value = self::toFloat($raw);
+            if ($value === null || $value < 0) {
+                $issues[] = 'Use non-negative amounts and hours.';
+                break;
+            }
+        }
+
+        $expenses = is_array($profile['expenses'] ?? null) ? $profile['expenses'] : [];
+        $deductions = is_array($profile['deductions'] ?? null) ? $profile['deductions'] : [];
+
+        foreach ($expenses as $key => $record) {
+            if (! is_array($record)) {
+                continue;
+            }
+            $issues = array_merge($issues, $this->validateRecord((string) $key, $record, isPersonnel: isset(self::PERSONNEL_COSTS[$key])));
+        }
+        foreach ($deductions as $key => $record) {
+            if (! is_array($record)) {
+                continue;
+            }
+            $issues = array_merge($issues, $this->validateRecord((string) $key, $record, isPersonnel: false));
+        }
+
+        return array_values(array_unique($issues));
+    }
+
+    /**
+     * @param  array<string, mixed>  $record
+     * @return list<string>
+     */
+    private function validateRecord(string $key, array $record, bool $isPersonnel): array
+    {
+        if (self::usesQuantity($record)) {
+            if ($this->personnelAmount($record) === null) {
+                $label = self::PERSONNEL_COSTS[$key] ?? $key;
+
+                return [$label.' needs a whole quantity, a cost each and a positive whole number of days if used.'];
+            }
+
+            return [];
+        }
+
+        $issues = [];
+        foreach (['fixed', 'daily', 'unit'] as $part) {
+            if (($record[$part] ?? '') === '' || ($record[$part] ?? null) === null) {
+                continue;
+            }
+            $value = self::toFloat($record[$part]);
+            if ($value === null || $value < 0) {
+                $issues[] = 'Use non-negative costs.';
+                break;
+            }
+        }
+        $basis = (string) ($record['basis'] ?? '');
+        $unit = self::toFloat($record['unit'] ?? null);
+        if ($basis === 'revenue' && $unit !== null && $unit > 100) {
+            $issues[] = 'A percentage cost line must be 100% or less.';
+        }
+
+        return $issues;
+    }
+
+    /**
+     * Full result tree: mirrors the JS calculator's `calculate()` output
+     * plus a couple of convenience fields the admin single-view uses
+     * (per-format status label).
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    public function calculateAll(array $payload): array
+    {
+        $respondent = is_array($payload['respondent'] ?? null) ? $payload['respondent'] : [];
+        $disciplines = (string) ($respondent['disciplines'] ?? 'CF');
+        $active = self::activeDisciplines($disciplines);
+        $profiles = is_array($payload['profiles'] ?? null) ? $payload['profiles'] : [];
+        $selectedFormats = self::selectedFormats($payload);
+
+        $out = [
+            'activeDisciplines' => $active,
+            'selectedFormats' => array_column($selectedFormats, 'id'),
+            'profiles' => [],
+            'lockedScenarioRates' => self::RATES,
+        ];
+
+        foreach ($selectedFormats as $format) {
+            $perFormat = is_array($profiles[$format['id']] ?? null) ? $profiles[$format['id']] : [];
+            $formatOut = ['format' => $format['id'], 'label' => $format['label'], 'days' => $format['days'], 'disciplines' => []];
+            foreach ($active as $code) {
+                $profile = is_array($perFormat[$code] ?? null) ? $perFormat[$code] : [];
+                $formatOut['disciplines'][$code] = $this->profileResult($profile, $format);
+            }
+            $out['profiles'][$format['id']] = $formatOut;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Per-format status label used by the admin index + response summary.
+     * `draft` means the respondent hasn't ticked actual/estimated/NA yet.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array<string, array<string, string>>  format id => discipline => label
+     */
+    public function perFormatStatus(array $payload): array
+    {
+        $respondent = is_array($payload['respondent'] ?? null) ? $payload['respondent'] : [];
+        $active = self::activeDisciplines((string) ($respondent['disciplines'] ?? 'CF'));
+        $profiles = is_array($payload['profiles'] ?? null) ? $payload['profiles'] : [];
+        $selectedIds = array_column(self::selectedFormats($payload), 'id');
+        $labels = ['actual' => 'Actual', 'estimated' => 'Estimated', 'na' => 'Not applicable'];
+
+        $out = [];
+        foreach (self::FORMATS as $format) {
+            $perFormat = is_array($profiles[$format['id']] ?? null) ? $profiles[$format['id']] : [];
+            foreach ($active as $code) {
+                if (! in_array($format['id'], $selectedIds, true)) {
+                    $out[$format['id']][$code] = 'Not hosted';
+
+                    continue;
+                }
+                $profile = is_array($perFormat[$code] ?? null) ? $perFormat[$code] : [];
+                $basis = (string) ($profile['basis'] ?? '');
+                $out[$format['id']][$code] = $labels[$basis] ?? 'Draft';
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param  array<string, mixed>  $profile
+     * @param  array{id: string, label: string, days: int}  $format
+     * @return array<string, mixed>
+     */
+    private function profileResult(array $profile, array $format): array
+    {
+        $basis = (string) ($profile['basis'] ?? '');
+        $details = [
+            'basis' => $basis === '' ? 'not_started' : $basis,
+            'province' => self::trimOrNull($profile['province'] ?? null),
+            'subtype' => self::trimOrNull($profile['subtype'] ?? null),
+        ];
+
+        if (! in_array($basis, ['actual', 'estimated'], true)) {
+            return $details;
+        }
+
+        $isProv = $format['id'] === 'provincial_club';
+        $subtype = (string) ($profile['subtype'] ?? '');
+        $hasMain = ! $isProv || in_array($subtype, ['provincial', 'combined'], true);
+        $hasClub = $isProv && in_array($subtype, ['club', 'combined'], true);
+
+        $mainPaid = $hasMain ? (self::toInt($profile['paidMain'] ?? null) ?? 0) : 0;
+        $clubPaid = $hasClub ? (self::toInt($profile['paidClub'] ?? null) ?? 0) : 0;
+        $mainFee = self::toFloat($profile['feeMain'] ?? null) ?? 0.0;
+        $clubFee = self::toFloat($profile['feeClub'] ?? null) ?? 0.0;
+        $free = self::toInt($profile['free'] ?? null) ?? 0;
+        $attendance = $mainPaid + $clubPaid + $free;
+        if ($attendance === 0) {
+            return $details;
+        }
+        if (($mainPaid > 0 && $mainFee <= 0) || ($clubPaid > 0 && $clubFee <= 0)) {
+            return $details;
+        }
+
+        $paid = $mainPaid + $clubPaid;
+        $gross = $mainPaid * $mainFee + $clubPaid * $clubFee;
+
+        $cashSupport = (self::toFloat($profile['cashSponsor'] ?? null) ?? 0.0)
+            + (self::toFloat($profile['otherIncome'] ?? null) ?? 0.0);
+
+        $operating = $this->costModel(array_values(is_array($profile['expenses'] ?? null) ? $profile['expenses'] : []), $format['days']);
+        $deductions = $this->costModel(array_values(is_array($profile['deductions'] ?? null) ? $profile['deductions'] : []), $format['days']);
+
+        $operatingCashCost = $this->lineCost($operating, $attendance, $gross);
+        $reportedDeductions = $this->lineCost($deductions, $attendance, $gross);
+        $cashCostBeforeCapex = $operatingCashCost + $reportedDeductions;
+        $reportedCashBalance = $gross + $cashSupport - $cashCostBeforeCapex;
+
+        $capexPropsGongs = self::toFloat($profile['capitalPropsGongs'] ?? null);
+        $capexOther = self::toFloat($profile['capitalSpend'] ?? null);
+        $capex = ($capexPropsGongs === null && $capexOther === null)
+            ? null
+            : ($capexPropsGongs ?? 0.0) + ($capexOther ?? 0.0);
+        $cashBalanceAfterCapex = $capex === null ? null : $reportedCashBalance - $capex;
+
+        $rateBeforeFees = 1 - $operating['revenueRate'];
+        $rateAfterReported = $rateBeforeFees - $deductions['revenueRate'];
+        $grossPerAttendee = $gross / $attendance;
+
+        $fixedOperatingBalance = $cashSupport - $operating['fixed'];
+
+        $directShare = max(0.0, min(100.0, self::toFloat($profile['directShare'] ?? null) ?? 0.0)) / 100.0;
+        $baseline = $this->paymentsFor($mainPaid, $clubPaid, $mainFee, $clubFee, $directShare);
+        $scenarioTotal = array_sum([$baseline['federation'], $baseline['platform'], $baseline['gateway'], $baseline['payout']]);
+
+        $feeAtZero = $this->paymentTotal($this->paymentsFor($mainPaid, $clubPaid, 0.0, 0.0, $directShare));
+        $feeAtOne = $this->paymentTotal($this->paymentsFor($mainPaid, $clubPaid, 1.0, 1.0, $directShare));
+        $recoveryAtZero = $fixedOperatingBalance - $operating['perAttendee'] * $attendance;
+
+        $reportedResults = [
+            'attendance' => $attendance,
+            'paid' => $paid,
+            'free' => $free,
+            'grossEntryRevenue' => self::round($gross),
+            'averagePaidEntryFee' => $paid ? self::round($gross / $paid) : null,
+            'operatingCashCost' => self::round($operatingCashCost),
+            'reportedDeductions' => self::round($reportedDeductions),
+            'cashCostBeforeCapex' => self::round($cashCostBeforeCapex),
+            'reportedCashBalance' => self::round($reportedCashBalance),
+            'cashBalanceAfterCapex' => self::roundOrNull($cashBalanceAfterCapex),
+            'operatingCostPerAttendee' => self::round($operatingCashCost / $attendance),
+            'breakEvenFee' => self::minimumFee(
+                $recoveryAtZero - $deductions['fixed'] - $deductions['perAttendee'] * $attendance,
+                $paid * $rateAfterReported,
+                $paid,
+            ),
+            'breakEvenAttendance' => self::minimumAttendance(
+                $fixedOperatingBalance - $deductions['fixed'],
+                $grossPerAttendee * $rateAfterReported - $operating['perAttendee'] - $deductions['perAttendee'],
+            ),
+        ];
+
+        $scenario = [
+            'federation' => self::round($baseline['federation']),
+            'platform' => self::round($baseline['platform']),
+            'gateway' => self::round($baseline['gateway']),
+            'payout' => self::round($baseline['payout']),
+            'gatewayPaid' => self::round($baseline['gatewayPaid']),
+            'totalDeductions' => self::round($scenarioTotal),
+            'cashBalance' => self::round($gross + $cashSupport - $operatingCashCost - $scenarioTotal),
+            'breakEvenFee' => self::minimumFee($recoveryAtZero - $feeAtZero, $paid * $rateBeforeFees - ($feeAtOne - $feeAtZero), $paid),
+            'breakEvenAttendance' => self::minimumAttendance(
+                $fixedOperatingBalance - $baseline['payout'],
+                $grossPerAttendee * $rateBeforeFees - $operating['perAttendee'] - ($scenarioTotal - $baseline['payout']) / $attendance,
+            ),
+            'directClubSharePct' => $hasClub ? (self::toFloat($profile['directShare'] ?? null) ?? 0.0) : null,
+            'payFastCardSharePct' => 100.0,
+        ];
+
+        return array_merge($details, [
+            'eventType' => $isProv ? ($subtype ?: null) : 'national',
+            'reported' => $reportedResults,
+            'scenario' => $scenario,
+            'stages' => self::toInt($profile['stages'] ?? null),
+            'entries' => [
+                'main' => $hasMain ? ['paid' => $mainPaid, 'averageFee' => $mainPaid > 0 ? self::round($mainFee) : null] : null,
+                'club' => $hasClub ? ['paid' => $clubPaid, 'averageFee' => $clubPaid > 0 ? self::round($clubFee) : null] : null,
+                'free' => $free,
+                'attendance' => $attendance,
+            ],
+            'sponsorship' => [
+                'cash' => self::toFloat($profile['cashSponsor'] ?? null),
+            ],
+            'otherIncome' => self::toFloat($profile['otherIncome'] ?? null),
+            'capital' => [
+                'propsGongs' => $capexPropsGongs,
+                'other' => $capexOther,
+                'purchases' => $capex,
+            ],
+            'notes' => self::trimOrNull($profile['observations'] ?? null),
+        ]);
+    }
+
+    /**
+     * @param  array<int, mixed>  $records
+     * @return array{fixed: float, perAttendee: float, revenueRate: float}
+     */
+    private function costModel(array $records, int $days): array
+    {
+        $result = ['fixed' => 0.0, 'perAttendee' => 0.0, 'revenueRate' => 0.0];
+        foreach ($records as $record) {
+            if (! is_array($record)) {
+                continue;
+            }
+            if (self::usesQuantity($record)) {
+                $result['fixed'] += $this->personnelAmount($record) ?? 0.0;
+
+                continue;
+            }
+            $result['fixed'] += (self::toFloat($record['fixed'] ?? null) ?? 0.0)
+                + (self::toFloat($record['daily'] ?? null) ?? 0.0) * $days;
+            $unit = self::toFloat($record['unit'] ?? null) ?? 0.0;
+            $basis = (string) ($record['basis'] ?? '');
+            if ($basis === 'revenue') {
+                $result['revenueRate'] += $unit / 100.0;
+            } else {
+                $result['perAttendee'] += $unit * ($basis === 'attendee_day' ? $days : 1);
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param  array{fixed: float, perAttendee: float, revenueRate: float}  $model
+     */
+    private function lineCost(array $model, int $attendance, float $revenue): float
+    {
+        return $model['fixed'] + $model['perAttendee'] * $attendance + $model['revenueRate'] * $revenue;
+    }
+
+    /**
+     * @return array{federation: float, platform: float, gateway: float, payout: float, gatewayPaid: float}
+     */
+    private function paymentsFor(int $mainPaid, int $clubPaid, float $mainFee, float $clubFee, float $direct): array
+    {
+        $gatewayPaid = $mainPaid + $clubPaid * (1 - $direct);
+        $gatewayRevenue = $mainPaid * $mainFee + $clubPaid * (1 - $direct) * $clubFee;
+
+        return [
+            'federation' => $mainPaid * self::RATES['federationFlat'] + $clubPaid * $clubFee * self::RATES['federationClubPct'] / 100.0,
+            'platform' => $mainPaid * self::RATES['platformFlat'] + $clubPaid * $clubFee * self::RATES['platformClubPct'] / 100.0,
+            'gateway' => ($gatewayRevenue * self::RATES['cardPct'] / 100.0 + $gatewayPaid * self::RATES['cardFixed']) * (1 + self::RATES['gatewayVatPct'] / 100.0),
+            'payout' => $gatewayPaid > 0 ? self::RATES['payout'] : 0.0,
+            'gatewayPaid' => $gatewayPaid,
+        ];
+    }
+
+    /**
+     * @param  array{federation: float, platform: float, gateway: float, payout: float, gatewayPaid: float}  $payment
+     */
+    private function paymentTotal(array $payment): float
+    {
+        return $payment['federation'] + $payment['platform'] + $payment['gateway'] + $payment['payout'];
+    }
+
+    /**
+     * Minimum additional attendance required to break even. Null when
+     * there is no positive solution.
+     */
+    private static function minimumAttendance(float $fixedBalance, float $margin): ?int
+    {
+        if (! is_finite($fixedBalance) || ! is_finite($margin)) {
+            return null;
+        }
+        if ($fixedBalance + $margin >= -1e-8) {
+            return 1;
+        }
+        if ($margin <= 0) {
+            return null;
+        }
+
+        return max(1, (int) ceil(-$fixedBalance / $margin - 1e-9));
+    }
+
+    private static function minimumFee(float $balanceAtZero, float $retainedPerRand, int $paid): ?float
+    {
+        if (! $paid) {
+            return null;
+        }
+        if ($balanceAtZero >= -1e-8) {
+            return 0.0;
+        }
+        if ($retainedPerRand <= 0) {
+            return null;
+        }
+
+        return ceil(-$balanceAtZero / $retainedPerRand * 100.0 - 1e-8) / 100.0;
+    }
+
+    /**
+     * @param  array<string, mixed>  $profile
+     */
+    private function attendanceFor(array $profile, array $format): ?int
+    {
+        $isProv = $format['id'] === 'provincial_club';
+        $subtype = (string) ($profile['subtype'] ?? '');
+        if ($isProv && ! in_array($subtype, ['provincial', 'club', 'combined'], true)) {
+            return null;
+        }
+        $hasMain = ! $isProv || in_array($subtype, ['provincial', 'combined'], true);
+        $hasClub = $isProv && in_array($subtype, ['club', 'combined'], true);
+
+        $main = $hasMain ? self::toInt($profile['paidMain'] ?? null) : 0;
+        $club = $hasClub ? self::toInt($profile['paidClub'] ?? null) : 0;
+        $free = self::toInt($profile['free'] ?? null);
+        if ($main === null || $club === null || $free === null) {
+            return null;
+        }
+
+        return $main + $club + $free;
+    }
+
+    /**
+     * @param  array<string, mixed>  $record
+     */
+    private function personnelAmount(array $record): ?float
+    {
+        $quantity = self::toInt($record['quantity'] ?? null);
+        $unitPrice = self::toFloat($record['unitPrice'] ?? null);
+        if ($quantity === null || $unitPrice === null) {
+            return null;
+        }
+        $paidDays = ($record['paidDays'] ?? '') === '' || ($record['paidDays'] ?? null) === null
+            ? 1
+            : self::toInt($record['paidDays']);
+        if ($paidDays === null || $paidDays < 1) {
+            return null;
+        }
+
+        return $quantity * $unitPrice * $paidDays;
+    }
+
+    /**
+     * @param  array<string, mixed>  $record
+     */
+    private static function usesQuantity(array $record): bool
+    {
+        foreach (['quantity', 'unitPrice', 'paidDays'] as $key) {
+            $value = $record[$key] ?? null;
+            if ($value !== null && $value !== '') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static function hasAtLeastTwoWords(string $value): bool
+    {
+        $parts = preg_split('/\s+/u', trim($value)) ?: [];
+        $wordLike = 0;
+        foreach ($parts as $part) {
+            if (mb_strlen($part) >= 2) {
+                $wordLike++;
+            }
+            if ($wordLike >= 2) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static function toInt(mixed $value): ?int
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        if (! is_numeric($value)) {
+            return null;
+        }
+        $f = (float) $value;
+        if ($f < 0 || floor($f) !== $f || ! is_finite($f)) {
+            return null;
+        }
+
+        return (int) $f;
+    }
+
+    public static function toFloat(mixed $value): ?float
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        if (! is_numeric($value)) {
+            return null;
+        }
+        $f = (float) $value;
+        if ($f < 0 || ! is_finite($f)) {
+            return null;
+        }
+
+        return $f;
+    }
+
+    private static function trimOrNull(mixed $value): ?string
+    {
+        if (! is_string($value) && ! is_numeric($value)) {
+            return null;
+        }
+        $trimmed = trim((string) $value);
+
+        return $trimmed === '' ? null : $trimmed;
+    }
+
+    private static function round(float $value): ?float
+    {
+        if (! is_finite($value)) {
+            return null;
+        }
+
+        return round($value, 2);
+    }
+
+    private static function roundOrNull(?float $value): ?float
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        return self::round($value);
+    }
+}

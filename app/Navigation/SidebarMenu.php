@@ -600,6 +600,15 @@ final class SidebarMenu
                         'current_route_is' => ['reports.sponsorship'],
                     ],
                     [
+                        'id' => 'md-cost-surveys',
+                        'label' => 'MD cost surveys',
+                        'route' => 'admin.md-cost-surveys.index',
+                        'icon' => 'clipboard-document-list',
+                        'contexts' => [self::CONTEXT_ADMIN],
+                        'roles' => ['developer', 'exco', 'owner', 'admin'],
+                        'current_route_is' => ['admin.md-cost-surveys.*'],
+                    ],
+                    [
                         'id' => 'provincial-members',
                         'label' => 'Provincial members',
                         'route' => 'provincial-members.index',

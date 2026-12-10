@@ -116,6 +116,10 @@ class SiteSettingsController extends Controller
             'turnstile_site_key' => ['nullable', 'string', 'max:255'],
             'turnstile_secret' => ['nullable', 'string', 'max:255'],
             'turnstile_enabled' => ['nullable', 'boolean'],
+            // MD cost survey: public survey close date (blank = never closes)
+            // + the admin inbox to notify on each new submission.
+            'md_cost_survey_close_date' => ['nullable', 'string', 'max:32'],
+            'md_cost_survey_notification_email' => ['nullable', 'email', 'max:255'],
         ]);
 
         $oldValues = $this->settingsService->all();
@@ -226,6 +230,12 @@ class SiteSettingsController extends Controller
         $this->settingsService->set('owner_email', $validated['owner_email'] ?? '', 'Owner inbox for owner-only correspondence');
         $this->settingsService->set('secretary_email', $validated['secretary_email'] ?? '', 'Secretary inbox for contact-form enquiries and member Reply-To');
         $this->settingsService->set('backup_notification_email', $validated['backup_notification_email'] ?? '', 'Inbox for database backup failure mail only');
+
+        // Match Director Cost Survey — public survey close date (blank means
+        // it never closes) and the admin inbox that receives a notification
+        // on each new submission.
+        $this->settingsService->set('md_cost_survey_close_date', trim((string) ($validated['md_cost_survey_close_date'] ?? '')), 'ISO date/datetime when the public MD cost survey link closes. Blank = never closes.');
+        $this->settingsService->set('md_cost_survey_notification_email', trim((string) ($validated['md_cost_survey_notification_email'] ?? '')), 'Admin inbox that receives a notification on each MD cost survey submission. Blank = no notifications sent.');
         $this->settingsService->set('notifications_enabled', $validated['notifications_enabled'], 'Send outgoing email notifications (1=yes, 0=paused). Auth OTP + password reset always send regardless.');
 
         // Invoice document customisation. Blank values are persisted as

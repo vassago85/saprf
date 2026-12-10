@@ -1,0 +1,303 @@
+/*
+ * Match Director Cost Survey — scoped styles.
+ *
+ * The HTML prototype used a dark palette with an orange accent. This
+ * stylesheet re-expresses the same component language in SAPRF's light
+ * stone + emerald palette, so the survey feels native to the public site
+ * (same Tailwind tokens used by /contact and the welcome page).
+ *
+ * Scoped under #md-cost-survey so none of these selectors bleed into the
+ * surrounding Blade layout.
+ */
+
+#md-cost-survey {
+    --md-bg: #ffffff;
+    --md-panel: #f5f5f4;       /* stone-100 */
+    --md-raised: #ffffff;
+    --md-line: #e7e5e4;        /* stone-200 */
+    --md-ink: #1c1917;         /* stone-900 */
+    --md-muted: #78716c;       /* stone-500 */
+    --md-accent: #047857;      /* emerald-700 */
+    --md-accent-soft: #d1fae5; /* emerald-100 */
+    --md-green: #15803d;       /* green-700 */
+    --md-red: #be123c;         /* rose-700 */
+    --md-mono: ui-monospace, Consolas, monospace;
+    color: var(--md-ink);
+    background: var(--md-bg);
+    display: block;
+    padding: 0;
+}
+
+#md-cost-survey *,
+#md-cost-survey *::before,
+#md-cost-survey *::after { box-sizing: border-box; }
+#md-cost-survey [hidden] { display: none !important; }
+
+#md-cost-survey .shell { padding: 1rem 1.25rem 1.5rem; }
+#md-cost-survey .masthead,
+#md-cost-survey .actions,
+#md-cost-survey .section-head { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 0.75rem; }
+#md-cost-survey .actions { justify-content: flex-start; }
+#md-cost-survey .brand { color: var(--md-accent); font: 700 .85rem var(--md-mono); letter-spacing: .16em; }
+
+#md-cost-survey h2,
+#md-cost-survey h3,
+#md-cost-survey p { margin: 0; }
+#md-cost-survey h2 { font-size: 1.15rem; line-height: 1.3; font-weight: 700; }
+#md-cost-survey h3 { font-size: 1rem; line-height: 1.35; font-weight: 650; }
+#md-cost-survey p + p { margin-top: 0.5rem; }
+#md-cost-survey .muted,
+#md-cost-survey .help { color: var(--md-muted); }
+#md-cost-survey .help { font-size: .85rem; margin: .375rem 0 .75rem; }
+
+#md-cost-survey .panel {
+    background: var(--md-panel);
+    border: 1px solid var(--md-line);
+    border-radius: .75rem;
+    padding: 1rem;
+    margin-bottom: 1rem;
+    min-width: 0;
+}
+#md-cost-survey .panel > h2,
+#md-cost-survey .panel > h3 { margin-bottom: .5rem; }
+
+#md-cost-survey .format-picker {
+    border: 1px dashed var(--md-line);
+    border-radius: .5rem;
+    padding: .75rem 1rem;
+    margin-top: .75rem;
+    background: var(--md-raised);
+}
+#md-cost-survey .format-picker legend {
+    font-weight: 600;
+    font-size: .9rem;
+    padding: 0 .35rem;
+    color: var(--md-ink);
+}
+#md-cost-survey .checkbox-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+    gap: .5rem .75rem;
+    margin-top: .5rem;
+}
+#md-cost-survey .checkbox {
+    display: inline-flex;
+    align-items: center;
+    gap: .5rem;
+    padding: .4rem .5rem;
+    border-radius: .375rem;
+    cursor: pointer;
+}
+#md-cost-survey .checkbox:hover { background: var(--md-panel); }
+#md-cost-survey .checkbox input[type="checkbox"] {
+    appearance: auto;
+    accent-color: var(--md-accent);
+    width: 1.05rem;
+    height: 1.05rem;
+    margin: 0;
+}
+#md-cost-survey .checkbox span { font-size: .9rem; }
+
+#md-cost-survey .nav {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: .5rem;
+    margin: 1rem 0;
+}
+#md-cost-survey button,
+#md-cost-survey input,
+#md-cost-survey select,
+#md-cost-survey textarea { font: inherit; }
+#md-cost-survey button {
+    border: 1px solid var(--md-line);
+    border-radius: .375rem;
+    padding: .5rem .75rem;
+    cursor: pointer;
+    background: var(--md-raised);
+    color: var(--md-ink);
+    font-weight: 600;
+}
+#md-cost-survey button:hover { border-color: var(--md-accent); color: var(--md-accent); }
+#md-cost-survey button.primary {
+    background: var(--md-accent);
+    color: #fff;
+    border-color: var(--md-accent);
+}
+#md-cost-survey button.primary:hover { background: #065f46; border-color: #065f46; color: #fff; }
+#md-cost-survey button[disabled] { opacity: .55; cursor: not-allowed; }
+#md-cost-survey button[aria-current="page"],
+#md-cost-survey button[aria-pressed="true"] { border-color: var(--md-accent); box-shadow: inset 0 -2px var(--md-accent); color: var(--md-accent); }
+#md-cost-survey .nav button { text-align: left; min-height: 58px; }
+#md-cost-survey .nav small { display: block; color: var(--md-muted); font: .75rem/1.3 var(--md-mono); margin-top: .25rem; }
+#md-cost-survey :focus-visible { outline: 2px solid var(--md-accent); outline-offset: 3px; }
+
+#md-cost-survey .layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1.8fr) minmax(285px, 1fr);
+    align-items: start;
+    gap: 1rem;
+}
+#md-cost-survey .live { position: sticky; top: 14px; }
+
+#md-cost-survey .fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+    gap: .75rem;
+    margin-top: .625rem;
+}
+#md-cost-survey .fields + .fields,
+#md-cost-survey .fields + .help { margin-top: .75rem; }
+#md-cost-survey label.field { display: flex; flex-direction: column; gap: .25rem; min-width: 0; font-size: .9rem; font-weight: 550; }
+#md-cost-survey .wide { grid-column: 1 / -1; }
+
+#md-cost-survey input,
+#md-cost-survey select,
+#md-cost-survey textarea {
+    color: var(--md-ink);
+    background: #fff;
+    border: 1px solid #d6d3d1; /* stone-300 */
+    border-radius: .375rem;
+    padding: .5rem;
+    width: 100%;
+    min-width: 0;
+}
+#md-cost-survey input:focus,
+#md-cost-survey select:focus,
+#md-cost-survey textarea:focus { border-color: var(--md-accent); outline: 2px solid var(--md-accent-soft); outline-offset: 0; }
+#md-cost-survey input[type=number] { font-family: var(--md-mono); }
+#md-cost-survey textarea { min-height: 66px; resize: vertical; }
+#md-cost-survey input:user-invalid { border-color: var(--md-red); }
+
+#md-cost-survey .subnav { margin: .75rem 0; }
+#md-cost-survey .copy-box { border-top: 1px solid var(--md-line); padding-top: .625rem; margin-top: 1rem; }
+#md-cost-survey .copy-box select { width: auto; max-width: 100%; }
+
+#md-cost-survey .notice {
+    background: var(--md-accent-soft);
+    border-left: 3px solid var(--md-accent);
+    border-radius: 0 .375rem .375rem 0;
+    padding: .625rem .75rem;
+    margin: .625rem 0;
+    font-size: .87rem;
+    color: #064e3b;
+}
+#md-cost-survey .notice.error {
+    background: #fee2e2; /* red-100 */
+    border-left-color: var(--md-red);
+    color: #7f1d1d;
+}
+#md-cost-survey #feedback:empty { display: none; }
+#md-cost-survey #feedback { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+#md-cost-survey details { border-top: 1px solid var(--md-line); }
+#md-cost-survey summary { padding: .7rem 0; cursor: pointer; font-weight: 600; }
+#md-cost-survey details.panel > summary { padding: 0; font-size: 1rem; }
+
+#md-cost-survey .extra { margin-top: .875rem; }
+#md-cost-survey .step-actions { margin-top: .5rem; display: flex; flex-wrap: wrap; gap: .5rem; }
+
+#md-cost-survey .expense-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr));
+    align-items: center;
+    gap: .4rem .5rem;
+    padding-bottom: .75rem;
+}
+#md-cost-survey .personnel-grid { grid-template-columns: minmax(0, 1.5fr) minmax(0, .6fr) minmax(0, 1fr) minmax(0, .65fr) minmax(0, 1fr); }
+#md-cost-survey .expense-grid > span,
+#md-cost-survey .expense-grid output { font-size: .83rem; overflow-wrap: anywhere; }
+#md-cost-survey .expense-grid input,
+#md-cost-survey .expense-grid select { font-size: .82rem; padding: .4rem .3rem; }
+#md-cost-survey .expense-grid .row-note { grid-column: 1 / -1; margin: 0 0 .3rem; }
+#md-cost-survey .expense-grid output { text-align: right; font-family: var(--md-mono); }
+#md-cost-survey .cost-row { display: contents; }
+#md-cost-survey .mobile-caption,
+#md-cost-survey .mobile-comparison { display: none; }
+#md-cost-survey .col-label { color: var(--md-muted); font-weight: 650; }
+
+#md-cost-survey .provisions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+    gap: .4rem .75rem;
+}
+#md-cost-survey .provisions label { font-size: .9rem; }
+
+#md-cost-survey .hero {
+    background: #fff;
+    border: 1px solid var(--md-line);
+    border-radius: .5rem;
+    margin: .625rem 0;
+    padding: .75rem;
+}
+#md-cost-survey .hero strong {
+    display: block;
+    color: var(--md-accent);
+    font: 650 clamp(1.25rem, 3vw, 1.75rem) var(--md-mono);
+    margin-top: .25rem;
+    overflow-wrap: anywhere;
+}
+#md-cost-survey .hero strong.negative { color: var(--md-red); }
+
+#md-cost-survey .metric {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: .75rem;
+    border-bottom: 1px solid var(--md-line);
+    padding: .375rem 0;
+    font-size: .86rem;
+}
+#md-cost-survey .metric:last-child { border-bottom: 0; }
+#md-cost-survey .metric span:last-child { font-family: var(--md-mono); text-align: right; flex-shrink: 0; max-width: 58%; overflow-wrap: anywhere; }
+
+#md-cost-survey .scroll { overflow-x: auto; }
+#md-cost-survey table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+#md-cost-survey th,
+#md-cost-survey td { padding: .5rem .625rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--md-line); }
+#md-cost-survey .comparison td { min-width: 128px; }
+#md-cost-survey th { background: #e7e5e4; color: var(--md-ink); }
+
+#md-cost-survey .save-status {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    font-size: .8rem;
+    color: var(--md-muted);
+}
+
+@media (max-width: 850px) {
+    #md-cost-survey .layout { grid-template-columns: 1fr; }
+    #md-cost-survey .live { position: static; }
+}
+@media (max-width: 640px) {
+    #md-cost-survey .shell { padding: .75rem 1rem 1rem; }
+    #md-cost-survey .panel { padding: .75rem; }
+    #md-cost-survey .nav { grid-template-columns: 1fr 1fr; }
+    #md-cost-survey .nav button { padding: .5rem; }
+    #md-cost-survey button,
+    #md-cost-survey input,
+    #md-cost-survey select { min-height: 44px; }
+    #md-cost-survey input,
+    #md-cost-survey select,
+    #md-cost-survey textarea,
+    #md-cost-survey .expense-grid input,
+    #md-cost-survey .expense-grid select { font-size: 16px; }
+    #md-cost-survey .expense-grid { display: block; }
+    #md-cost-survey .expense-grid > .col-label,
+    #md-cost-survey .desktop-comparison { display: none; }
+    #md-cost-survey .mobile-caption,
+    #md-cost-survey .mobile-comparison { display: block; }
+    #md-cost-survey .cost-row {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        align-items: end;
+        gap: .3rem;
+        padding: .625rem 0;
+        border-top: 1px solid var(--md-line);
+    }
+    #md-cost-survey .cost-row > span:first-child { grid-column: 1 / -1; font-size: .9rem; font-weight: 650; }
+    #md-cost-survey .mobile-caption { font-size: .75rem; color: var(--md-muted); margin-bottom: .125rem; }
+    #md-cost-survey .cost-row output { grid-column: 1 / -1; font-size: .83rem; }
+    #md-cost-survey .cost-row output::before { content: "Total: "; }
+}

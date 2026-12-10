@@ -562,6 +562,33 @@
                     </div>
                 </div>
 
+                {{-- MD cost survey — the public link is always
+                     /surveys/match-director-costs. These two fields control
+                     when the link closes and who is notified on submit. --}}
+                <div class="rounded-xl border border-stone-200 bg-white p-6 shadow-sm space-y-5">
+                    <div>
+                        <h3 class="text-sm font-semibold text-stone-900">Match Director Cost Survey</h3>
+                        <p class="mt-1 text-xs text-stone-500">Public link: <code class="text-stone-600">/surveys/match-director-costs</code>. Leave the close date blank to keep the survey open indefinitely.</p>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                        <div>
+                            <label for="md_cost_survey_close_date" class="block text-sm font-medium text-stone-700">Close date</label>
+                            <input type="datetime-local" name="md_cost_survey_close_date" id="md_cost_survey_close_date"
+                                   value="{{ old('md_cost_survey_close_date', $settings['md_cost_survey_close_date'] ?? '') }}"
+                                   class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 shadow-sm focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500">
+                            <p class="mt-1 text-xs text-stone-400">After this time the public link shows a "survey closed" page and submit is disabled.</p>
+                        </div>
+                        <div>
+                            <label for="md_cost_survey_notification_email" class="block text-sm font-medium text-stone-700">Notification inbox</label>
+                            <input type="email" name="md_cost_survey_notification_email" id="md_cost_survey_notification_email"
+                                   value="{{ old('md_cost_survey_notification_email', $settings['md_cost_survey_notification_email'] ?? '') }}"
+                                   placeholder="exco@precisionrifle.co.za"
+                                   class="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 shadow-sm focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500">
+                            <p class="mt-1 text-xs text-stone-400">Receives a short email on each new submission with the respondent's name, club, and province. Blank = no notifications sent.</p>
+                        </div>
+                    </div>
+                </div>
+
                 <div class="rounded-lg bg-stone-50 border border-stone-200 p-4 text-sm text-stone-600 space-y-1">
                     <p><strong class="text-stone-900">Setup:</strong> Create a Mailgun account, add and verify your domain, then paste the API key and domain here. The <code class="text-xs bg-stone-200 px-1 py-0.5 rounded">.env</code> values will be used as fallback if these fields are left blank.</p>
                 </div>

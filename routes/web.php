@@ -40,6 +40,7 @@ use App\Http\Controllers\LlmsTxtController;
 use App\Http\Controllers\MailgunWebhookController;
 use App\Http\Controllers\MatchAnnouncementController;
 use App\Http\Controllers\MatchController;
+use App\Http\Controllers\MatchDirectorCostSurveyController;
 use App\Http\Controllers\MatchExpenseController;
 use App\Http\Controllers\MatchSurveyController;
 use App\Http\Controllers\MatchWorkspaceController;
@@ -216,6 +217,23 @@ Route::get('/selection/{series}-policy/{season?}', [PublicSelectionPolicyControl
     ->where('series', 'pr22|prs')
     ->where('season', '[0-9]{4}')
     ->name('selection.policy.public');
+
+// Public Match Director Cost Survey — one shareable link, no auth. Drafts
+// persist against a httpOnly cookie on the respondent's browser; the
+// controller rate-limits submit + autosave + receipt independently so a
+// leak of the URL can't drain the mail budget. See
+// [MatchDirectorCostSurveyController] for the full contract.
+Route::get('/surveys/match-director-costs', [MatchDirectorCostSurveyController::class, 'show'])
+    ->name('surveys.md-cost.show');
+Route::post('/surveys/match-director-costs/draft', [MatchDirectorCostSurveyController::class, 'autosave'])
+    ->name('surveys.md-cost.autosave');
+Route::post('/surveys/match-director-costs', [MatchDirectorCostSurveyController::class, 'submit'])
+    ->name('surveys.md-cost.submit');
+Route::get('/surveys/match-director-costs/thanks', [MatchDirectorCostSurveyController::class, 'thanks'])
+    ->name('surveys.md-cost.thanks');
+Route::post('/surveys/match-director-costs/{response}/receipt', [MatchDirectorCostSurveyController::class, 'receipt'])
+    ->whereNumber('response')
+    ->name('surveys.md-cost.receipt');
 
 // Public Documents landing page — a directory of every SAPRF-published
 // policy, selection process and legal document. Unauth so anyone can find
@@ -894,6 +912,20 @@ Route::middleware(['auth', 'verified', 'profile.complete'])->group(function (): 
     });
 
     // Reports (Admin + Owner)
+    // MD cost survey admin — list, single view, exports. The public
+    // form + submit sit above auth; only the inbox is gated.
+    Route::middleware(['role:developer|exco|owner|admin'])
+        ->prefix('admin/surveys/match-director-costs')
+        ->name('admin.md-cost-surveys.')
+        ->group(function (): void {
+            Route::get('/', [MatchDirectorCostSurveyController::class, 'index'])->name('index');
+            Route::get('/export.csv', [MatchDirectorCostSurveyController::class, 'exportCsv'])->name('export.csv');
+            Route::get('/export.json', [MatchDirectorCostSurveyController::class, 'exportJson'])->name('export.json');
+            Route::get('/{response}', [MatchDirectorCostSurveyController::class, 'adminShow'])
+                ->whereNumber('response')
+                ->name('show');
+        });
+
     Route::middleware(['role:developer|exco|owner|admin'])->prefix('reports')->name('reports.')->group(function (): void {
         Route::get('/', [ReportsController::class, 'index'])->name('index');
         Route::get('/sponsorship', [ReportsController::class, 'sponsorship'])->name('sponsorship');

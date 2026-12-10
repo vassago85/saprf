@@ -1,0 +1,459 @@
+﻿<?php
+
+use App\Models\MatchDirectorCostSurveyResponse;
+use App\Models\Setting;
+use App\Models\User;
+use App\Notifications\MatchDirectorCostSurveyReceiptNotification;
+use App\Notifications\MatchDirectorCostSurveySubmittedNotification;
+use App\Services\SettingsService;
+use App\Services\Surveys\MatchDirectorCostCalculator;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Str;
+
+beforeEach(function () {
+    seedRoles();
+    RateLimiter::clear('md-cost-survey-submit:127.0.0.1');
+    RateLimiter::clear('md-cost-survey-autosave:127.0.0.1');
+    RateLimiter::clear('md-cost-survey-receipt:127.0.0.1');
+});
+
+/** Pick the saprf_md_cost_draft cookie out of a response's Set-Cookie list. */
+function mdCostDraftCookie(\Illuminate\Testing\TestResponse $response): ?\Symfony\Component\HttpFoundation\Cookie
+{
+    foreach ($response->headers->getCookies() as $cookie) {
+        if ($cookie->getName() === 'saprf_md_cost_draft') {
+            return $cookie;
+        }
+    }
+
+    return null;
+}
+
+/**
+ * Baseline payload: one provincial match, CF discipline, enough to pass
+ * the server's validator. Tests tweak overrides for specific scenarios.
+ *
+ * @return array<string, mixed>
+ */
+function mdCostValidPayload(array $respondentOverrides = [], array $provincialProfile = []): array
+{
+    $blankProfile = [
+        'basis' => '', 'province' => '', 'subtype' => '', 'stages' => '',
+        'paidMain' => '', 'feeMain' => '', 'paidClub' => '', 'feeClub' => '', 'free' => '',
+        'cashSponsor' => '', 'otherIncome' => '',
+        'capitalPropsGongs' => '', 'capitalSpend' => '',
+        'observations' => '',
+        'expenses' => [], 'deductions' => [],
+        'directShare' => '0',
+    ];
+
+    $provincial = array_merge($blankProfile, [
+        'basis' => 'actual',
+        'subtype' => 'provincial',
+        'province' => 'Gauteng',
+        'stages' => '6',
+        'paidMain' => '20',
+        'feeMain' => '350',
+        'free' => '0',
+        'expenses' => [
+            'range' => ['fixed' => '1500'],
+            'range_officers' => ['quantity' => '3', 'unitPrice' => '400', 'paidDays' => '1'],
+        ],
+    ], $provincialProfile);
+
+    return [
+        'respondent' => array_merge([
+            'name' => 'Jane Doe',
+            'organisation' => 'Pretoria RPC',
+            'disciplines' => 'CF',
+            'notes' => '',
+            'formats' => ['provincial_club'],
+        ], $respondentOverrides),
+        'profiles' => [
+            'provincial_club' => ['CF' => $provincial, 'PR22' => $blankProfile],
+            'national_1_day' => ['CF' => $blankProfile, 'PR22' => $blankProfile],
+            'national_2_day' => ['CF' => $blankProfile, 'PR22' => $blankProfile],
+        ],
+    ];
+}
+
+it('serves the public form to a signed-out visitor', function () {
+    $response = $this->get('/surveys/match-director-costs');
+    $response->assertOk();
+    $response->assertSee('Match Director Cost Survey');
+    $response->assertSee('Authorised SAPRF admins can see your name');
+    // Issues the draft cookie.
+    expect($response->headers->getCookies())->not->toBeEmpty();
+});
+
+it('rejects a submission without name or organisation', function () {
+    Notification::fake();
+    $payload = mdCostValidPayload(['name' => '', 'organisation' => '']);
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => $payload,
+        'submission_uuid' => Str::uuid()->toString(),
+    ]);
+
+    $response->assertStatus(422);
+    $issues = $response->json('issues');
+    expect($issues)->toContain('Enter your full name.');
+    expect($issues)->toContain('Enter your club or organising group.');
+    Notification::assertNothingSent();
+});
+
+it('requires at least two words in the respondent name', function () {
+    $payload = mdCostValidPayload(['name' => 'Jane']);
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => $payload,
+        'submission_uuid' => Str::uuid()->toString(),
+    ]);
+    $response->assertStatus(422);
+    expect($response->json('issues'))->toContain('Enter your full name — first name and surname.');
+});
+
+it('rejects negative numeric fields', function () {
+    $payload = mdCostValidPayload(provincialProfile: ['cashSponsor' => '-100']);
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => $payload,
+        'submission_uuid' => Str::uuid()->toString(),
+    ]);
+    $response->assertStatus(422);
+    expect(implode(' ', $response->json('issues')))->toContain('non-negative');
+});
+
+it('rejects directShare > 100', function () {
+    $payload = mdCostValidPayload(provincialProfile: [
+        'subtype' => 'combined',
+        'paidClub' => '5',
+        'feeClub' => '150',
+        'directShare' => '110',
+    ]);
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => $payload,
+        'submission_uuid' => Str::uuid()->toString(),
+    ]);
+    $response->assertStatus(422);
+    expect(implode(' ', $response->json('issues')))->toContain('direct club payment share');
+});
+
+it('accepts a valid submission, recomputes totals, and redirects to thanks', function () {
+    Notification::fake();
+    $uuid = Str::uuid()->toString();
+
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => mdCostValidPayload(),
+        'submission_uuid' => $uuid,
+    ]);
+
+    $response->assertOk();
+    $response->assertJsonPath('ok', true);
+    $response->assertJsonPath('redirect', url('/surveys/match-director-costs/thanks'));
+
+    $row = MatchDirectorCostSurveyResponse::query()->firstOrFail();
+    expect($row->status)->toBe('submitted');
+    expect($row->submission_uuid)->toBe($uuid);
+    expect($row->respondent_name)->toBe('Jane Doe');
+    expect($row->organisation)->toBe('Pretoria RPC');
+    expect($row->results)->toBeArray();
+    $result = $row->results['profiles']['provincial_club']['disciplines']['CF']['reported'];
+    expect($result['attendance'])->toBe(20);
+    expect((float) $result['grossEntryRevenue'])->toBe(7000.0);
+});
+
+it('is idempotent on duplicate submission_uuid (double-tap safe)', function () {
+    $uuid = Str::uuid()->toString();
+    $payload = mdCostValidPayload();
+
+    $first = $this->postJson('/surveys/match-director-costs', [
+        'payload' => $payload,
+        'submission_uuid' => $uuid,
+    ]);
+    $first->assertOk();
+
+    $cookie = mdCostDraftCookie($first);
+    expect($cookie)->not->toBeNull();
+
+    $second = $this->withCredentials()->withUnencryptedCookie($cookie->getName(), $cookie->getValue())
+        ->postJson('/surveys/match-director-costs', [
+            'payload' => $payload,
+            'submission_uuid' => $uuid,
+        ]);
+
+    $second->assertOk();
+    $second->assertJsonPath('duplicate', true);
+    expect(MatchDirectorCostSurveyResponse::query()->count())->toBe(1);
+});
+
+it('resumes a draft via the draft cookie', function () {
+    // First visit sets the cookie.
+    $response = $this->get('/surveys/match-director-costs');
+    $cookie = mdCostDraftCookie($response);
+    expect($cookie)->not->toBeNull();
+
+    // Autosave with the issued cookie.
+    $payload = mdCostValidPayload(['name' => 'Alice Smith'], ['basis' => 'estimated']);
+    $this->withCredentials()->withUnencryptedCookie($cookie->getName(), $cookie->getValue())
+        ->postJson('/surveys/match-director-costs/draft', ['payload' => $payload])
+        ->assertOk();
+
+    expect(MatchDirectorCostSurveyResponse::query()->count())->toBe(1);
+    $draft = MatchDirectorCostSurveyResponse::query()->firstOrFail();
+    expect($draft->status)->toBe('draft');
+    expect($draft->respondent_name)->toBe('Alice Smith');
+
+    // Reloading with the same cookie must hydrate the saved draft — the
+    // respondent name is embedded in the config JSON block the JS module reads.
+    $this->withCredentials()->withUnencryptedCookie($cookie->getName(), $cookie->getValue())
+        ->get('/surveys/match-director-costs')
+        ->assertOk()
+        ->assertSee('Alice Smith', false);
+});
+
+it('blocks a second browser from submitting under the same name + club', function () {
+    // First browser submits.
+    $uuid1 = Str::uuid()->toString();
+    $this->postJson('/surveys/match-director-costs', [
+        'payload' => mdCostValidPayload(),
+        'submission_uuid' => $uuid1,
+    ])->assertOk();
+
+    // A fresh request simulates a different browser (no cookie sent → new cookie
+    // minted inside the controller → different draft_token_hash).
+    $uuid2 = Str::uuid()->toString();
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => mdCostValidPayload(),
+        'submission_uuid' => $uuid2,
+    ]);
+    $response->assertStatus(409);
+    $response->assertJsonPath('reason', 'already_submitted_elsewhere');
+});
+
+it('allows the same browser to edit and resubmit via the same draft cookie', function () {
+    $uuid = Str::uuid()->toString();
+    $firstResponse = $this->postJson('/surveys/match-director-costs', [
+        'payload' => mdCostValidPayload(provincialProfile: ['paidMain' => '12', 'feeMain' => '300']),
+        'submission_uuid' => $uuid,
+    ]);
+    $firstResponse->assertOk();
+    $cookie = mdCostDraftCookie($firstResponse);
+    expect($cookie)->not->toBeNull();
+
+    // Owning browser submits again with new totals.
+    $uuid2 = Str::uuid()->toString();
+    $this->withCredentials()->withUnencryptedCookie($cookie->getName(), $cookie->getValue())
+        ->postJson('/surveys/match-director-costs', [
+            'payload' => mdCostValidPayload(provincialProfile: ['paidMain' => '25', 'feeMain' => '400']),
+            'submission_uuid' => $uuid2,
+        ])
+        ->assertOk();
+
+    expect(MatchDirectorCostSurveyResponse::query()->count())->toBe(1);
+    $row = MatchDirectorCostSurveyResponse::query()->firstOrFail();
+    $r = $row->results['profiles']['provincial_club']['disciplines']['CF']['reported'];
+    expect($r['attendance'])->toBe(25);
+    expect((float) $r['grossEntryRevenue'])->toBe(10000.0);
+});
+
+it('refuses submissions once the survey is closed', function () {
+    Setting::query()->updateOrCreate(
+        ['key' => 'md_cost_survey_close_date'],
+        ['value' => now()->subDay()->toDateTimeString(), 'description' => 'closed'],
+    );
+    app(SettingsService::class)->clearCache();
+
+    $this->get('/surveys/match-director-costs')->assertOk()->assertSee('Survey closed');
+    $this->postJson('/surveys/match-director-costs', [
+        'payload' => mdCostValidPayload(),
+        'submission_uuid' => Str::uuid()->toString(),
+    ])->assertStatus(423);
+});
+
+it('sends an admin notification when configured', function () {
+    Notification::fake();
+    Setting::query()->updateOrCreate(
+        ['key' => 'md_cost_survey_notification_email'],
+        ['value' => 'ops@example.com', 'description' => 'admin inbox'],
+    );
+    app(SettingsService::class)->clearCache();
+
+    $this->postJson('/surveys/match-director-costs', [
+        'payload' => mdCostValidPayload(),
+        'submission_uuid' => Str::uuid()->toString(),
+    ])->assertOk();
+
+    Notification::assertSentOnDemand(MatchDirectorCostSurveySubmittedNotification::class);
+});
+
+it('skips admin notification when none is configured', function () {
+    Notification::fake();
+    // Default: no notification email configured.
+    $this->postJson('/surveys/match-director-costs', [
+        'payload' => mdCostValidPayload(),
+        'submission_uuid' => Str::uuid()->toString(),
+    ])->assertOk();
+    Notification::assertNothingSent();
+});
+
+it('zeros out PayFast gateway fees when directShare is 100 on a combined event', function () {
+    $calculator = new MatchDirectorCostCalculator();
+    $payload = mdCostValidPayload(provincialProfile: [
+        'subtype' => 'combined',
+        'paidMain' => '10',
+        'feeMain' => '500',
+        'paidClub' => '10',
+        'feeClub' => '200',
+        'directShare' => '100', // all club payments collected outside PayFast
+    ]);
+
+    $results = $calculator->calculateAll($payload);
+    $scenario = $results['profiles']['provincial_club']['disciplines']['CF']['scenario'];
+
+    // gatewayPaid is just mainPaid (10) because club paid bypass PayFast.
+    expect($scenario['gatewayPaid'])->toBe(10.0);
+    // SAPRF + platform still charge on both streams.
+    expect($scenario['federation'])->toBeGreaterThan(0);
+    expect($scenario['platform'])->toBeGreaterThan(0);
+});
+
+it('requires an admin role to view the admin index', function () {
+    /** @var User $member */
+    $member = User::factory()->create();
+    $member->assignRole('member');
+
+    $this->actingAs($member)
+        ->get(route('admin.md-cost-surveys.index'))
+        ->assertForbidden();
+});
+
+it('lets an admin see the index and export', function () {
+    /** @var User $admin */
+    $admin = User::factory()->create();
+    $admin->assignRole('admin');
+
+    // Seed a submitted row directly.
+    MatchDirectorCostSurveyResponse::create([
+        'submission_uuid' => Str::uuid()->toString(),
+        'draft_token_hash' => hash('sha256', 'test'),
+        'respondent_name' => 'Jane Doe',
+        'organisation' => 'Pretoria RPC',
+        'disciplines' => 'CF',
+        'status' => 'submitted',
+        'answers' => mdCostValidPayload(),
+        'results' => (new MatchDirectorCostCalculator())->calculateAll(mdCostValidPayload()),
+        'issues' => [],
+        'submitted_at' => now(),
+    ]);
+
+    $this->actingAs($admin)
+        ->get(route('admin.md-cost-surveys.index'))
+        ->assertOk()
+        ->assertSee('Jane Doe')
+        ->assertSee('Pretoria RPC');
+
+    $this->actingAs($admin)->get(route('admin.md-cost-surveys.export.json'))
+        ->assertOk()
+        ->assertHeader('Content-Type', 'application/json; charset=utf-8');
+
+    $this->actingAs($admin)->get(route('admin.md-cost-surveys.export.csv'))
+        ->assertOk();
+});
+
+it('sends a receipt email only to the owning browser', function () {
+    Notification::fake();
+
+    $uuid = Str::uuid()->toString();
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => mdCostValidPayload(),
+        'submission_uuid' => $uuid,
+    ]);
+    $response->assertOk();
+    $cookie = mdCostDraftCookie($response);
+    expect($cookie)->not->toBeNull();
+    $row = MatchDirectorCostSurveyResponse::query()->firstOrFail();
+
+    // Owning browser.
+    $this->withCredentials()->withUnencryptedCookie($cookie->getName(), $cookie->getValue())
+        ->postJson('/surveys/match-director-costs/'.$row->id.'/receipt', ['email' => 'me@example.com'])
+        ->assertOk();
+
+    Notification::assertSentOnDemand(MatchDirectorCostSurveyReceiptNotification::class);
+
+    // Different browser (no / different cookie) is rejected. The test
+    // helper's withCredentials / unencryptedCookies state persists across
+    // calls, so we reset both before the "rogue" call to simulate a browser
+    // that never had the draft cookie.
+    (function () {
+        $this->withCredentials = false;
+        $this->unencryptedCookies = [];
+        $this->defaultCookies = [];
+    })->call($this);
+
+    $this->postJson('/surveys/match-director-costs/'.$row->id.'/receipt', ['email' => 'rogue@example.com'])
+        ->assertForbidden();
+});
+
+it('requires at least one match format to be ticked', function () {
+    $payload = mdCostValidPayload(['formats' => []]);
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => $payload,
+        'submission_uuid' => Str::uuid()->toString(),
+    ]);
+    $response->assertStatus(422);
+    expect($response->json('issues'))->toContain('Pick at least one match format you host.');
+});
+
+it('sums capital props/gongs and other capex into cashBalanceAfterCapex', function () {
+    $payload = mdCostValidPayload(provincialProfile: [
+        'paidMain' => '10',
+        'feeMain' => '400',
+        'capitalPropsGongs' => '6000',
+        'capitalSpend' => '1500',
+        'expenses' => [
+            'range' => ['fixed' => '500'],
+            'props_gongs_maintenance' => ['fixed' => '250'],
+        ],
+    ]);
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => $payload,
+        'submission_uuid' => Str::uuid()->toString(),
+    ]);
+    $response->assertOk();
+
+    $row = MatchDirectorCostSurveyResponse::query()->firstOrFail();
+    $data = $row->results['profiles']['provincial_club']['disciplines']['CF'];
+    expect((float) $data['capital']['propsGongs'])->toBe(6000.0);
+    expect((float) $data['capital']['other'])->toBe(1500.0);
+    expect((float) $data['capital']['purchases'])->toBe(7500.0);
+
+    // Gross 10 * 400 = 4000; operating = 500 range + 250 maintenance = 750;
+    // reported balance before capex = 4000 - 750 = 3250; after capex = 3250 - 7500 = -4250.
+    expect((float) $data['reported']['reportedCashBalance'])->toBe(3250.0);
+    expect((float) $data['reported']['cashBalanceAfterCapex'])->toBe(-4250.0);
+});
+
+it('ignores answers for formats the MD did not tick', function () {
+    // MD only hosts Provincial / Club. They happen to have left blank
+    // national_1_day data in the payload (would otherwise fail validation
+    // because basis is empty). The server must skip it.
+    $payload = mdCostValidPayload(
+        ['formats' => ['provincial_club']],
+        provincialProfile: ['paidMain' => '18', 'feeMain' => '300'],
+    );
+    // Garbage data on an unticked format must not block the submission.
+    $payload['profiles']['national_1_day']['CF']['basis'] = '';
+    $payload['profiles']['national_2_day']['CF']['basis'] = '';
+
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => $payload,
+        'submission_uuid' => Str::uuid()->toString(),
+    ]);
+    $response->assertOk();
+
+    $row = MatchDirectorCostSurveyResponse::query()->firstOrFail();
+    expect($row->results['selectedFormats'])->toBe(['provincial_club']);
+    expect($row->results['profiles'])->toHaveKey('provincial_club');
+    expect($row->results['profiles'])->not->toHaveKey('national_1_day');
+    expect($row->results['profiles'])->not->toHaveKey('national_2_day');
+});
+
