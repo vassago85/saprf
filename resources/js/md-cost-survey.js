@@ -52,11 +52,40 @@ function mount(host, config) {
         revenue: '% of entry revenue',
     };
 
+    // SAPRF / Platform / Gateway have known headline rates that don't
+    // change from match to match (R50 per paid shooter for SAPRF and
+    // Platform, R50 per paid shooter for the PayFast gateway for the
+    // size of matches we see). Pre-fill them so the MD only touches
+    // the row if their match was different (waived fee, in-house
+    // gateway, discounted platform tier, etc.). Club-only matches skip
+    // the Platform row entirely — club shooters don't register through
+    // the platform.
+    const defaultDeductions = (subtype = '') => {
+        const defaults = {
+            federation: { unit: '50' },
+            platform: { unit: '50' },
+            gateway: { unit: '50' },
+        };
+        if (subtype === 'club') delete defaults.platform;
+        return defaults;
+    };
+
+    // Applied from both the fresh-profile path and the draft-rehydration
+    // path below. User values ALWAYS win over the default — the merge
+    // order is `defaults first, user data second`, so an explicit blank
+    // (`{unit: ''}`) that the MD set to override SAPRF to zero sticks
+    // across reloads instead of snapping back to R50.
+    const applyDeductionDefaults = (profile) => {
+        const defaults = defaultDeductions(profile.subtype);
+        profile.deductions = { ...defaults, ...(profile.deductions || {}) };
+        return profile;
+    };
+
     const blank = () => ({
         basis: '', province: '', subtype: '', stages: '',
         paidMain: '', feeMain: '', paidClub: '', feeClub: '', free: '',
         ...Object.fromEntries(Object.keys(figures).map(key => [key, ''])),
-        observations: '', expenses: {}, deductions: {},
+        observations: '', expenses: {}, deductions: defaultDeductions(),
         directShare: '0',
         // Optional "full cost picture" fields — unpaid volunteer time,
         // donated items, what shooters got, share of reusable equipment
@@ -98,7 +127,14 @@ function mount(host, config) {
             for (const code of Object.keys(disciplineLabels)) {
                 const sourceProfile = draft.profiles?.[format.id]?.[code];
                 if (sourceProfile && typeof sourceProfile === 'object') {
-                    state.profiles[format.id][code] = { ...blank(), ...sourceProfile };
+                    const merged = { ...blank(), ...sourceProfile };
+                    // Shallow merge above replaces blank's prefilled
+                    // `deductions` with whatever the draft had (including
+                    // pre-prefill empties). Backfill any missing default
+                    // rows under the current subtype — user data still
+                    // wins per `applyDeductionDefaults`.
+                    applyDeductionDefaults(merged);
+                    state.profiles[format.id][code] = merged;
                 }
             }
         }
@@ -446,6 +482,20 @@ function mount(host, config) {
         return String(label || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
     }
 
+    // The three deduction rows the grid shows depend on `subtype`:
+    // club-only matches drop Platform because club shooters don't
+    // register through the platform. Any Platform data the MD may have
+    // typed before switching to club is kept in state, just hidden —
+    // switching back to combined / provincial brings the row back.
+    function deductionRows(profile) {
+        if (profile.subtype === 'club') {
+            const filtered = { ...actualDeductions };
+            delete filtered.platform;
+            return filtered;
+        }
+        return actualDeductions;
+    }
+
     function expenseGrid(names, collection, profile, sectionLabel = '') {
         const header = '<span class="col-label">Cost line</span><span class="col-label">Once-off (R)</span><span class="col-label">Per day (R)</span><span class="col-label">Per attendee (R)</span><span class="col-label col-total">Total (R)</span>';
         const rows = Object.entries(names).map(([key, label]) => {
@@ -559,8 +609,8 @@ function mount(host, config) {
                 </details>
                 ${sections.map(([heading, names]) => `<details><summary>${escapeHtml(heading)}</summary>${expenseGrid(names, 'expenses', profile, heading)}</details>`).join('')}
                 <details><summary>SAPRF, platform and payment fees you paid</summary>
-                    <p class="help">Enter what you actually paid. The easiest entry is the <b>total from your bank or platform statement</b> in the Once-off column. Or break it down by day or per attendee if you prefer. Leave blank if the fee was waived. The live totals also show a <b>worst-case PayFast estimate</b> (SAPRF R50 + Platform R50 + ~3% card fee) for comparison — that stays separate from what you enter here.</p>
-                    ${expenseGrid(actualDeductions, 'deductions', profile, 'SAPRF, platform and payment fees')}
+                    <p class="help">Pre-filled with the standard <b>R50 per paid shooter</b> for SAPRF, Platform and the PayFast gateway. Override any row that was different for this match — type the full bank-statement total in <b>Once-off</b>, or set the per-attendee cell to <b>0</b> for a waived fee.${profile.subtype === 'club' ? ' <b>Platform is skipped</b> — club shooters don\u2019t register through the platform.' : ''}</p>
+                    ${expenseGrid(deductionRows(profile), 'deductions', profile, 'SAPRF, platform and payment fees')}
                 </details>
             </section>
             <section class="panel">
@@ -631,7 +681,9 @@ function mount(host, config) {
         const attendance = attendanceFor(profile, format) || 0;
         const grids = [
             ...sections.map(([label, names]) => ['expenses', label, names]),
-            ['deductions', 'SAPRF, platform and payment fees', actualDeductions],
+            // Deduction rows depend on subtype — see deductionRows() —
+            // so totals only count the rows the grid actually renders.
+            ['deductions', 'SAPRF, platform and payment fees', deductionRows(profile)],
         ];
         for (const [collection, sectionLabel, names] of grids) {
             let sectionTotal = 0;
@@ -951,6 +1003,24 @@ function mount(host, config) {
             return;
         }
         if (key === 'basis' || key === 'subtype') {
+            // Reconcile the Platform deduction when the event subtype
+            // flips. Switching to club-only: drop the row outright so
+            // the client UI and the server calculator agree (hidden +
+            // unsubmitted). Switching back: re-prefill if the row is
+            // empty, leave any customised value alone otherwise.
+            if (key === 'subtype') {
+                const profile = target;
+                profile.deductions = profile.deductions || {};
+                if (profile.subtype === 'club') {
+                    delete profile.deductions.platform;
+                } else {
+                    const row = profile.deductions.platform;
+                    const isEmpty = !row || (typeof row === 'object' && Object.keys(row).every(k => row[k] === '' || row[k] == null));
+                    if (isEmpty) {
+                        profile.deductions.platform = { unit: '50' };
+                    }
+                }
+            }
             const scroll = window.scrollY;
             renderPage();
             $('workspace').querySelector(`[data-path="${key}"]`)?.focus({ preventScroll: true });
