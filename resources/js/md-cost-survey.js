@@ -131,11 +131,11 @@ function mount(host, config) {
 
     const $ = (id) => host.querySelector('#' + id);
 
-    renderRespondent();
-    renderPage();
-    announceSaveStatus(alreadySubmitted
-        ? 'Submitted · you can edit and resubmit'
-        : 'Autosave on');
+    // First paint happens at the end of mount(), after every `const`
+    // helper has initialised. Calling render helpers earlier would hit
+    // the TDZ for `currentProfile` / `isProv` / etc. and throw silently,
+    // leaving the nav and workspace blank with only the respondent block
+    // rendered — the exact symptom MDs reported on the live site.
 
     // ── Helpers (ports from the HTML prototype) ─────────────────────────
 
@@ -881,4 +881,13 @@ function mount(host, config) {
     window.addEventListener('pagehide', () => {
         if (autosaveTimer) doAutosave();
     });
+
+    // First paint — all `const` helpers above are now initialised, so
+    // renderPage() can safely reach currentProfile / isProv / hasMain
+    // without a TDZ error.
+    renderRespondent();
+    renderPage();
+    announceSaveStatus(alreadySubmitted
+        ? 'Submitted · you can edit and resubmit'
+        : 'Autosave on');
 }
