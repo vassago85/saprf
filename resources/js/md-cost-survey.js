@@ -277,8 +277,8 @@ function mount(host, config) {
     //     (never affected by `direct`).
     //   - Club via PayFast (clubPaid × (1 − direct) entries): 3% SAPRF
     //     + 3% Platform of club fee + PayFast.
-    //   - Club direct to club (clubPaid × direct): 0 SAPRF, 3% Platform
-    //     of club fee, no PayFast.
+    //   - Club self-managed / direct (clubPaid × direct): zero fees of
+    //     any kind — no SAPRF, no Platform, no PayFast.
     //   - Payout R8.70 once if anything settles through PayFast.
     function paymentsFor(mainPaid, clubPaid, mainFee, clubFee, direct) {
         const clubViaPayFast = clubPaid * (1 - direct);
@@ -287,10 +287,10 @@ function mount(host, config) {
 
         const provincialFederation = mainPaid * rates.federationFlat;
         const provincialPlatform = mainPaid * rates.platformFlat;
+        // Club SAPRF + Platform only apply to the PayFast-routed
+        // portion — direct club entries bypass every fee.
         const clubFederation = clubViaPayFast * clubFee * rates.federationClubPct / 100;
-        // Platform charges every club entry at 3% regardless of
-        // routing; direct payments keep the platform listing charge.
-        const clubPlatform = clubPaid * clubFee * rates.platformClubPct / 100;
+        const clubPlatform = clubViaPayFast * clubFee * rates.platformClubPct / 100;
 
         return {
             federation: provincialFederation + clubFederation,
@@ -749,7 +749,7 @@ function mount(host, config) {
                 <p class="help">Keeps the same mix of paid and free shooters and the same once-off and daily bills.</p>
             </details>
             <details id="live-scenario"${open('live-scenario')}><summary>Worst-case payment fees</summary>
-                <p class="help">Locked rates. <b>Provincial:</b> R50 SAPRF + R50 Platform + PayFast per entry. <b>Club via PayFast:</b> 3% SAPRF + 3% Platform of the club fee + PayFast. <b>Club direct to club:</b> 0 SAPRF, 3% Platform, no PayFast. PayFast is 3,2% + R2 per payment × 15% VAT, plus an R8,70 payout fee once if anything settles through PayFast. Free entries pay nothing.</p>
+                <p class="help">Locked rates. <b>Provincial:</b> R50 SAPRF + R50 Platform + PayFast per entry. <b>Club via PayFast:</b> 3% SAPRF + 3% Platform of the club fee + PayFast. <b>Club self-managed (direct):</b> no fees at all — the club handles the money, nothing routes through SAPRF or the platform. PayFast is 3,2% + R2 per payment × 15% VAT, plus an R8,70 payout fee once if anything settles through PayFast. Free entries pay nothing.</p>
                 ${metricRow('SAPRF', money((result.fees.withDirect || result.fees.allPayFast).saprf))}
                 ${metricRow('Platform', money((result.fees.withDirect || result.fees.allPayFast).platform))}
                 ${metricRow('PayFast processing', money((result.fees.withDirect || result.fees.allPayFast).processing))}

@@ -89,11 +89,11 @@ final class MatchDirectorCostCalculator
         // and Platform, regardless of how the MD collected payment.
         'federationFlat' => 50.0,
         'platformFlat' => 50.0,
-        // Club paid entries: 3% of the club entry fee for SAPRF and
-        // Platform. Both are applied to the PayFast portion; for the
-        // directly-collected portion (`directShare`), SAPRF drops to 0
-        // but Platform is still charged (the platform tracks the listing
-        // regardless of how the shooter paid).
+        // Club paid entries, routed through the payment option
+        // (PayFast): 3% SAPRF + 3% Platform of the club entry fee +
+        // PayFast pass-through. Club entries that the MD self-managed
+        // (direct) pay zero fees of any kind — no SAPRF, no Platform,
+        // no PayFast.
         'federationClubPct' => 3.0,
         'platformClubPct' => 3.0,
         // PayFast card processing: 3.2% + R2 per payment, plus 15% VAT
@@ -716,15 +716,15 @@ final class MatchDirectorCostCalculator
      * from the locked RATES.
      *
      * Routing rules (`$direct` = share 0..1 of club paid entries that
-     * the MD collected directly to the club, outside PayFast):
+     * the MD collected directly to the club, outside the payment option):
      *   - Provincial: flat R50 SAPRF + R50 Platform + PayFast processing
      *     on every paid provincial entry. The `direct` share NEVER
      *     changes provincial charges.
      *   - Club through PayFast (`clubPaid * (1 - direct)` entries):
      *     3% SAPRF + 3% Platform of the club fee, PayFast processing on
      *     their revenue.
-     *   - Club collected directly (`clubPaid * direct` entries):
-     *     0 SAPRF, 3% Platform of the club fee, no PayFast.
+     *   - Club self-managed / direct (`clubPaid * direct` entries):
+     *     zero fees of any kind — 0 SAPRF, 0 Platform, no PayFast.
      *   - Payout fee R8.70 charged once if ANY paid entry routes through
      *     PayFast (always true when there are provincial entries).
      *   - Free entries incur none of the three.
@@ -739,11 +739,10 @@ final class MatchDirectorCostCalculator
 
         $provincialFederation = $mainPaid * self::RATES['federationFlat'];
         $provincialPlatform = $mainPaid * self::RATES['platformFlat'];
+        // Club SAPRF + Platform only apply to the PayFast-routed
+        // portion — direct club entries bypass every fee.
         $clubFederation = $clubViaPayFast * $clubFee * self::RATES['federationClubPct'] / 100.0;
-        // Platform charges every club entry at 3%, both PayFast and
-        // direct — the platform tracks the listing regardless of how
-        // payment was collected.
-        $clubPlatform = $clubPaid * $clubFee * self::RATES['platformClubPct'] / 100.0;
+        $clubPlatform = $clubViaPayFast * $clubFee * self::RATES['platformClubPct'] / 100.0;
 
         return [
             'federation' => $provincialFederation + $clubFederation,
