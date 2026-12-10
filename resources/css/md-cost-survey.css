@@ -186,6 +186,26 @@
     border-left-color: var(--md-red);
     color: #7f1d1d;
 }
+#md-cost-survey .notice.warning {
+    background: #fef3c7; /* amber-100 */
+    border-left-color: #d97706; /* amber-600 */
+    color: #78350f; /* amber-900 */
+}
+#md-cost-survey .notice.warning strong { color: #78350f; }
+
+#md-cost-survey .hero.provisional {
+    border-style: dashed;
+    border-color: #d97706;
+    background: #fffbeb; /* amber-50 */
+}
+#md-cost-survey .hero.provisional strong { color: #92400e; }
+#md-cost-survey .provisional-tag {
+    margin: .4rem 0 0;
+    font-size: .78rem;
+    font-weight: 600;
+    color: #92400e;
+    font-family: var(--md-mono);
+}
 #md-cost-survey #feedback:empty { display: none; }
 #md-cost-survey #feedback { white-space: pre-wrap; overflow-wrap: anywhere; }
 

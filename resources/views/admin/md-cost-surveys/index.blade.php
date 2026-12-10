@@ -99,6 +99,7 @@
                                 @foreach($formats as $format)
                                     <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-stone-500">{{ $format['label'] }}</th>
                                 @endforeach
+                                <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-stone-500">Costs</th>
                                 <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-stone-500">Submitted</th>
                                 <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-stone-500">Status</th>
                                 <th class="px-4 py-3"></th>
@@ -138,6 +139,21 @@
                                             @endforeach
                                         </td>
                                     @endforeach
+                                    <td class="px-4 py-3">
+                                        @if($row['has_incomplete_costs'])
+                                            <span class="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800"
+                                                  title="At least one answered format is flagged costs-incomplete. Cash balances on this response are provisional.">
+                                                <svg class="size-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m0 3.75h.01M4.5 19.5h15a1.5 1.5 0 0 0 1.299-2.25l-7.5-13a1.5 1.5 0 0 0-2.598 0l-7.5 13A1.5 1.5 0 0 0 4.5 19.5z"/>
+                                                </svg>
+                                                Incomplete
+                                            </span>
+                                        @else
+                                            <span class="inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-800">
+                                                Complete
+                                            </span>
+                                        @endif
+                                    </td>
                                     <td class="px-4 py-3 text-stone-700 whitespace-nowrap">
                                         {{ $row['submitted_at'] ? $row['submitted_at']->format('Y-m-d H:i') : 'Draft' }}
                                     </td>

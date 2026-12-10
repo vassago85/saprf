@@ -240,6 +240,15 @@ final class MatchDirectorCostCalculator
             return ['Choose actual, estimated or not applicable.'];
         }
 
+        // Blank costs vs genuine zero: the MD must say whether all costs
+        // are entered, some are missing, or the match had none. Without
+        // this, a partially-filled response can show a huge cash balance
+        // that would skew SAPRF's averages.
+        $costsCompleteness = (string) ($profile['costsCompleteness'] ?? '');
+        if (! in_array($costsCompleteness, ['complete', 'incomplete', 'none'], true)) {
+            return ['Say whether your costs are complete, some are missing, or there were none for this match.'];
+        }
+
         $isProv = $format['id'] === 'provincial_club';
         $subtype = (string) ($profile['subtype'] ?? '');
         $hasMain = ! $isProv || in_array($subtype, ['provincial', 'combined'], true);
@@ -395,6 +404,11 @@ final class MatchDirectorCostCalculator
             'selectedFormats' => array_column($selectedFormats, 'id'),
             'profiles' => [],
             'lockedScenarioRates' => self::RATES,
+            // Rolled up across every answered profile below. Admin index
+            // + CSV export use this to flag responses whose cash balance
+            // is provisional, so they don't skew the averages SAPRF
+            // reports back to MDs.
+            'hasIncompleteCosts' => false,
         ];
 
         foreach ($selectedFormats as $format) {
@@ -402,7 +416,11 @@ final class MatchDirectorCostCalculator
             $formatOut = ['format' => $format['id'], 'label' => $format['label'], 'days' => $format['days'], 'disciplines' => []];
             foreach ($active as $code) {
                 $profile = is_array($perFormat[$code] ?? null) ? $perFormat[$code] : [];
-                $formatOut['disciplines'][$code] = $this->profileResult($profile, $format);
+                $result = $this->profileResult($profile, $format);
+                $formatOut['disciplines'][$code] = $result;
+                if (! empty($result['isProvisional'])) {
+                    $out['hasIncompleteCosts'] = true;
+                }
             }
             $out['profiles'][$format['id']] = $formatOut;
         }
@@ -451,10 +469,21 @@ final class MatchDirectorCostCalculator
     private function profileResult(array $profile, array $format): array
     {
         $basis = (string) ($profile['basis'] ?? '');
+        $rawCompleteness = (string) ($profile['costsCompleteness'] ?? '');
+        $costsCompleteness = in_array($rawCompleteness, ['complete', 'incomplete', 'none'], true)
+            ? $rawCompleteness
+            : '';
         $details = [
             'basis' => $basis === '' ? 'not_started' : $basis,
             'province' => self::trimOrNull($profile['province'] ?? null),
             'subtype' => self::trimOrNull($profile['subtype'] ?? null),
+            'costsCompleteness' => $costsCompleteness,
+            // True whenever the MD has answered the format but not told us
+            // all costs are captured. Downstream views mark the cash
+            // balance as provisional.
+            'isProvisional' => in_array($basis, ['actual', 'estimated'], true)
+                && $costsCompleteness !== 'complete'
+                && $costsCompleteness !== 'none',
         ];
 
         if (! in_array($basis, ['actual', 'estimated'], true)) {

@@ -70,6 +70,14 @@ function mount(host, config) {
         ...Object.fromEntries(Object.keys(figures).map(key => [key, ''])),
         observations: '', expenses: {}, deductions: defaultDeductions(),
         directShare: '0',
+        // Blank costs ≠ zero. MDs who submit with income filled in but
+        // costs missing shouldn't look like the match made a R29 000
+        // profit. '' = unanswered (blocks submit), 'complete' = every
+        // bill captured, 'incomplete' = some missing (flagged as
+        // provisional in the live panel, review and admin export),
+        // 'none' = the match genuinely had no costs (free venue,
+        // donated prizes, volunteer staff).
+        costsCompleteness: '',
     });
 
     const emptyState = () => ({
@@ -213,6 +221,9 @@ function mount(host, config) {
         if (isProv(format) && !profile.subtype) issues.push('Choose provincial, club or combined.');
         if (count(profile.stages) === null || count(profile.stages) < 1) issues.push('Enter the number of stages.');
         if (count(profile.free) === null) issues.push('Enter free entries, including zero.');
+        if (!['complete', 'incomplete', 'none'].includes(profile.costsCompleteness)) {
+            issues.push('Say whether your costs are complete, some are missing, or there were none for this match.');
+        }
         if (hasMain(profile, format)) checkPaid('Main', isProv(format) ? 'provincial' : 'national');
         if (hasClub(profile, format)) checkPaid('Club', 'club');
         const attendance = attendanceFor(profile, format);
@@ -558,6 +569,15 @@ function mount(host, config) {
             </section>
             <section class="panel">
                 <h3>What you paid</h3>
+                <div class="fields">
+                    ${input('Are all your costs entered?', 'costsCompleteness', { options: {
+                        '': 'Choose an answer',
+                        complete: 'Yes — every cost for this match is below',
+                        incomplete: 'No — some are missing, I\u2019ll come back to add them',
+                        none: 'There were no costs (free venue, donated prizes, volunteer staff)',
+                    } })}
+                </div>
+                <p class="help">Blank cost lines count as unknown until you confirm here. The live totals show "provisional" until this is answered "Yes" or "There were no costs".</p>
                 <p class="help">Open the groups that apply. For each cost, enter the full bill under <b>Once-off</b>, the daily amount under <b>Per day</b>, or the cost per person under <b>Per attendee</b>. Enter each amount once.</p>
                 <p class="help">Use costs before cash sponsorship. Leave out donated items.${activeDisciplines().length > 1 ? ' If CF and PR22 shared a bill, split it between the two profiles.' : ''}</p>
                 <details><summary>Personnel</summary>
@@ -652,8 +672,13 @@ function mount(host, config) {
         const panel = $('live');
         if (!panel) return;
         const open = (id) => panel.querySelector('#' + id)?.open ? ' open' : '';
+        const isProvisional = ['', 'incomplete'].includes(profile.costsCompleteness);
         panel.innerHTML = `<h3>Match totals</h3>${result ? `
-            <div class="hero"><span>Left over before equipment purchases${result.reportedCashBalance < 0 ? ' · loss' : ''}</span><strong class="${result.reportedCashBalance < 0 ? 'negative' : ''}">${money(result.reportedCashBalance)}</strong></div>
+            <div class="hero${isProvisional ? ' provisional' : ''}">
+                <span>Left over before equipment purchases${result.reportedCashBalance < 0 ? ' · loss' : ''}${isProvisional ? ' · provisional' : ''}</span>
+                <strong class="${result.reportedCashBalance < 0 ? 'negative' : ''}">${money(result.reportedCashBalance)}</strong>
+                ${isProvisional ? '<p class="provisional-tag">Costs incomplete — answer "Are all your costs entered?" to lock in this balance.</p>' : ''}
+            </div>
             <p class="help">Totals use what you've entered.</p>
             ${metricRow('Attendance', result.attendance + ' · ' + result.paid + ' paid / ' + result.free + ' free')}
             ${metricRow('Entry fees collected', money(result.grossEntryRevenue))}
@@ -721,6 +746,9 @@ function mount(host, config) {
             .filter(item => item.messages.length);
         const notStarted = allProfiles()
             .filter(({ profile }) => !profile.basis);
+        const provisional = allProfiles()
+            .filter(({ profile }) => ['actual', 'estimated'].includes(profile.basis)
+                && profile.costsCompleteness === 'incomplete');
         const respondentIssues = issues.filter(issue => issue.scope === 'respondent' || issue.scope === 'overall');
 
         $('workspace').innerHTML = `
@@ -731,6 +759,7 @@ function mount(host, config) {
                 ${notStarted.length ? `<div class="notice">You can submit now and come back later. These formats aren't started yet and will be skipped:
                     <ul>${notStarted.map(({ format, code }) => `<li>${escapeHtml(format.label)}${activeDisciplines().length > 1 ? ' · ' + escapeHtml(code) : ''}</li>`).join('')}</ul>
                 </div>` : ''}
+                ${provisional.length ? `<div class="notice warning">Costs incomplete for ${provisional.map(({ format, code }) => escapeHtml(format.label) + (activeDisciplines().length > 1 ? ' · ' + escapeHtml(code) : '')).join(', ')}. The cash balance stored on this response will be marked <strong>provisional</strong> so SAPRF knows not to include it in match-cost averages until you come back and complete it.</div>` : ''}
                 <div class="actions">
                     <button type="button" class="primary" id="md-submit" ${alreadySubmitted ? '' : ''}>${alreadySubmitted ? 'Resubmit survey' : 'Submit survey'}</button>
                     <span id="md-submit-status" class="save-status" role="status"></span>

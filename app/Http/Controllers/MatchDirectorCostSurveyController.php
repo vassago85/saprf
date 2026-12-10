@@ -371,6 +371,13 @@ class MatchDirectorCostSurveyController extends Controller
                 'submitted_at' => $row->submitted_at,
                 'updated_at' => $row->updated_at,
                 'perFormat' => $this->calculator->perFormatStatus(is_array($row->answers) ? $row->answers : []),
+                // Rolled up by calculateAll() at submit time. True when
+                // at least one answered profile is still flagged as
+                // "costs incomplete" or the MD didn't answer the costs
+                // completeness question. Index view shows a badge.
+                'has_incomplete_costs' => (bool) (is_array($row->results)
+                    ? ($row->results['hasIncompleteCosts'] ?? false)
+                    : false),
             ];
         });
 
@@ -570,6 +577,7 @@ class MatchDirectorCostSurveyController extends Controller
      */
     private function flattenForCsv(MatchDirectorCostSurveyResponse $row): array
     {
+        $results = is_array($row->results) ? $row->results : [];
         $flat = [
             'id' => $row->id,
             'submission_uuid' => $row->submission_uuid,
@@ -581,6 +589,9 @@ class MatchDirectorCostSurveyController extends Controller
             'created_at' => $row->created_at?->toIso8601String(),
             'updated_at' => $row->updated_at?->toIso8601String(),
             'provinces' => implode('|', $this->provincesFromResponse($row)),
+            // Top-level flag so SAPRF can filter the CSV to only
+            // complete responses when computing averages.
+            'has_incomplete_costs' => ! empty($results['hasIncompleteCosts']) ? 'yes' : 'no',
             'issues' => is_array($row->issues) ? implode(' | ', $row->issues) : '',
         ];
 
@@ -591,7 +602,6 @@ class MatchDirectorCostSurveyController extends Controller
             }
         }
 
-        $results = is_array($row->results) ? $row->results : [];
         $profiles = is_array($results['profiles'] ?? null) ? $results['profiles'] : [];
         foreach ($profiles as $formatId => $format) {
             if (! is_array($format)) {
@@ -603,6 +613,8 @@ class MatchDirectorCostSurveyController extends Controller
                 }
                 $prefix = 'r_'.$formatId.'_'.$code.'_';
                 $flat[$prefix.'province'] = $data['province'] ?? null;
+                $flat[$prefix.'costs_completeness'] = $data['costsCompleteness'] ?? '';
+                $flat[$prefix.'is_provisional'] = ! empty($data['isProvisional']) ? 'yes' : 'no';
                 $flat[$prefix.'attendance'] = $data['entries']['attendance'] ?? null;
                 $flat[$prefix.'gross'] = $data['reported']['grossEntryRevenue'] ?? null;
                 $flat[$prefix.'op_cash_cost'] = $data['reported']['operatingCashCost'] ?? null;

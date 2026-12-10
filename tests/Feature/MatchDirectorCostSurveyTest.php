@@ -46,6 +46,7 @@ function mdCostValidPayload(array $respondentOverrides = [], array $provincialPr
         'observations' => '',
         'expenses' => [], 'deductions' => [],
         'directShare' => '0',
+        'costsCompleteness' => '',
     ];
 
     $provincial = array_merge($blankProfile, [
@@ -56,6 +57,7 @@ function mdCostValidPayload(array $respondentOverrides = [], array $provincialPr
         'paidMain' => '20',
         'feeMain' => '350',
         'free' => '0',
+        'costsCompleteness' => 'complete',
         'expenses' => [
             'range' => ['fixed' => '1500'],
             'range_officers' => ['quantity' => '3', 'unitPrice' => '400', 'paidDays' => '1'],
@@ -430,6 +432,69 @@ it('sums capital props/gongs and other capex into cashBalanceAfterCapex', functi
     // reported balance before capex = 4000 - 750 = 3250; after capex = 3250 - 7500 = -4250.
     expect((float) $data['reported']['reportedCashBalance'])->toBe(3250.0);
     expect((float) $data['reported']['cashBalanceAfterCapex'])->toBe(-4250.0);
+});
+
+it('blocks submit when an answered format has no costs completeness answer', function () {
+    $payload = mdCostValidPayload(
+        ['formats' => ['provincial_club']],
+        provincialProfile: ['paidMain' => '30', 'feeMain' => '800', 'costsCompleteness' => ''],
+    );
+
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => $payload,
+        'submission_uuid' => Str::uuid()->toString(),
+    ]);
+
+    $response->assertUnprocessable();
+    expect($response->json('issues'))->toContain(
+        'Provincial / Club · CF — Say whether your costs are complete, some are missing, or there were none for this match.'
+    );
+});
+
+it('marks the response and the per-format result as provisional when costs are incomplete', function () {
+    $payload = mdCostValidPayload(
+        ['formats' => ['provincial_club']],
+        provincialProfile: [
+            'paidMain' => '30', 'feeMain' => '800',
+            'paidClub' => '10', 'feeClub' => '500',
+            'subtype' => 'combined',
+            'costsCompleteness' => 'incomplete',
+            'expenses' => [], // The whole point: income entered, costs blank.
+        ],
+    );
+
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => $payload,
+        'submission_uuid' => Str::uuid()->toString(),
+    ]);
+    $response->assertOk();
+
+    $row = MatchDirectorCostSurveyResponse::query()->firstOrFail();
+    expect($row->results['hasIncompleteCosts'])->toBeTrue();
+    $cf = $row->results['profiles']['provincial_club']['disciplines']['CF'];
+    expect($cf['costsCompleteness'])->toBe('incomplete');
+    expect($cf['isProvisional'])->toBeTrue();
+    // The cash balance is still computed (so the MD can see what they've
+    // got so far), but the admin flow treats it as provisional.
+    expect($cf['reported']['reportedCashBalance'])->toBeGreaterThan(0);
+});
+
+it('does not flag a complete response', function () {
+    $payload = mdCostValidPayload(
+        ['formats' => ['provincial_club']],
+        provincialProfile: ['costsCompleteness' => 'complete'],
+    );
+
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => $payload,
+        'submission_uuid' => Str::uuid()->toString(),
+    ]);
+    $response->assertOk();
+
+    $row = MatchDirectorCostSurveyResponse::query()->firstOrFail();
+    expect($row->results['hasIncompleteCosts'])->toBeFalse();
+    expect($row->results['profiles']['provincial_club']['disciplines']['CF']['isProvisional'])
+        ->toBeFalse();
 });
 
 it('accepts a submit when some ticked formats are still not started', function () {
