@@ -52,11 +52,23 @@ function mount(host, config) {
         revenue: '% of entry revenue',
     };
 
+    // SAPRF / Platform / PayFast gateway all have known headline rates
+    // (R50/attendee, R50/attendee, ~3% of entry revenue). Pre-fill them
+    // so the MD only has to touch them if the match was different —
+    // waived SAPRF fee, in-house gateway, discount platform tier, etc.
+    // Overrides persist for the current browser session; each fresh load
+    // snaps back to these numbers (user decision 2026-12-10).
+    const defaultDeductions = () => ({
+        federation: { unit: '50' },
+        platform: { unit: '50' },
+        gateway: { basis: 'revenue', unit: '3' },
+    });
+
     const blank = () => ({
         basis: '', province: '', subtype: '', stages: '',
         paidMain: '', feeMain: '', paidClub: '', feeClub: '', free: '',
         ...Object.fromEntries(Object.keys(figures).map(key => [key, ''])),
-        observations: '', expenses: {}, deductions: {},
+        observations: '', expenses: {}, deductions: defaultDeductions(),
         directShare: '0',
     });
 
@@ -83,7 +95,12 @@ function mount(host, config) {
             for (const code of Object.keys(disciplineLabels)) {
                 const sourceProfile = draft.profiles?.[format.id]?.[code];
                 if (sourceProfile && typeof sourceProfile === 'object') {
-                    state.profiles[format.id][code] = { ...blank(), ...sourceProfile };
+                    const merged = { ...blank(), ...sourceProfile };
+                    // Preserve any extra deduction keys the draft had,
+                    // but always snap federation / platform / gateway back
+                    // to the canonical SAPRF/Platform/PayFast defaults.
+                    merged.deductions = { ...(merged.deductions || {}), ...defaultDeductions() };
+                    state.profiles[format.id][code] = merged;
                 }
             }
         }
@@ -411,6 +428,32 @@ function mount(host, config) {
         }).join('')}</div>`;
     }
 
+    // Dedicated grid for the SAPRF / Platform / PayFast deductions. These
+    // three rows have known formulae (R50/paid shooter, R50/paid shooter,
+    // ~3% of entry revenue) that `defaultDeductions()` pre-fills. One
+    // input per row, labelled in its own units, so MDs don't have to
+    // think about "which column" for a fee they typically don't touch.
+    function deductionsGrid(profile) {
+        const rows = [
+            { key: 'federation', label: 'SAPRF', caption: 'R per paid shooter', step: '0.01', max: null, hint: 'Default R50 per paid entry. Change if your matchn had a waiver or a different rate.' },
+            { key: 'platform', label: 'Platform', caption: 'R per paid shooter', step: '0.01', max: null, hint: 'Default R50 per paid entry. Change if you used a different platform or got a discount.' },
+            { key: 'gateway', label: 'Gateway / bank / payout fees', caption: '% of entry fees collected', step: '0.1', max: 100, hint: 'Default 3% of entry revenue (covers PayFast card processing, VAT and payouts). Change if your bank statement says otherwise.' },
+        ];
+        return `<div class="deductions-grid">${rows.map(row => {
+            const record = profile.deductions[row.key] || {};
+            const value = record.unit ?? '';
+            const path = 'deductions.' + row.key + '.unit';
+            const maxAttr = row.max != null ? ` max="${row.max}"` : '';
+            return `<div class="deduction-row">
+                <div class="deduction-label"><strong>${escapeHtml(row.label)}</strong><span class="help">${escapeHtml(row.hint)}</span></div>
+                <label class="field">
+                    <span>${escapeHtml(row.caption)}</span>
+                    <input type="number" min="0" step="${row.step}"${maxAttr} data-scope="profile" data-path="${path}" value="${escapeHtml(value)}" aria-label="${escapeHtml(row.label + ' ' + row.caption)}">
+                </label>
+            </div>`;
+        }).join('')}</div>`;
+    }
+
     function personnelGrid(expenses) {
         const header = '<span class="col-label">Cost line</span><span class="col-label">How many?</span><span class="col-label">Cost each (R)</span><span class="col-label">Paid days</span><span class="col-label">Total (R)</span>';
         return `<div class="expense-grid personnel-grid">${header}${Object.entries(personnelCosts).map(([key, label]) => {
@@ -486,8 +529,8 @@ function mount(host, config) {
                 </details>
                 ${sections.map(([heading, names]) => `<details><summary>${escapeHtml(heading)}</summary>${expenseGrid(names, 'expenses', profile)}</details>`).join('')}
                 <details><summary>SAPRF, platform and payment fees you paid</summary>
-                    <p class="help">The full amount on your statement goes in Once-off. Include fees for refunds or disputed payments.</p>
-                    ${expenseGrid(actualDeductions, 'deductions', profile)}
+                    <p class="help">Pre-filled with the standard SAPRF (R50/paid shooter), Platform (R50/paid shooter) and PayFast (3% of entry fees) rates. Override any line that differs for this match — including R0 if the fee was waived.</p>
+                    ${deductionsGrid(profile)}
                 </details>
             </section>
             <section class="panel">

@@ -215,6 +215,33 @@
 #md-cost-survey .mobile-comparison { display: none; }
 #md-cost-survey .col-label { color: var(--md-muted); font-weight: 650; }
 
+#md-cost-survey .deductions-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: .75rem;
+    padding: .25rem 0 .75rem;
+}
+#md-cost-survey .deduction-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+    align-items: center;
+    gap: .5rem 1rem;
+    padding: .625rem .75rem;
+    border: 1px solid var(--md-line);
+    border-radius: .5rem;
+    background: #fafaf9; /* stone-50 */
+}
+#md-cost-survey .deduction-row .deduction-label { display: flex; flex-direction: column; gap: .2rem; min-width: 0; }
+#md-cost-survey .deduction-row .deduction-label strong { font-size: .95rem; font-weight: 650; }
+#md-cost-survey .deduction-row .deduction-label .help { font-size: .78rem; margin: 0; }
+#md-cost-survey .deduction-row label.field { font-size: .82rem; font-weight: 550; }
+#md-cost-survey .deduction-row label.field span { color: var(--md-muted); }
+#md-cost-survey .deduction-row input[type=number] { max-width: 10rem; }
+@media (max-width: 640px) {
+    #md-cost-survey .deduction-row { grid-template-columns: 1fr; }
+    #md-cost-survey .deduction-row input[type=number] { max-width: none; }
+}
+
 #md-cost-survey .provisions {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
