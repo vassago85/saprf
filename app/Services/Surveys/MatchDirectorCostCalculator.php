@@ -324,33 +324,37 @@ final class MatchDirectorCostCalculator
             }
         }
 
-        $moneyFields = array_keys(self::FIGURE_LABELS);
-        foreach ($moneyFields as $key) {
+        // Name the offending money field instead of a lumped
+        // "non-negative" message — MDs can't act on a message that
+        // doesn't say which input is wrong.
+        foreach (self::FIGURE_LABELS as $key => $label) {
             $raw = $profile[$key] ?? '';
             if ($raw === '' || $raw === null) {
                 continue;
             }
             $value = self::toFloat($raw);
             if ($value === null || $value < 0) {
-                $issues[] = 'Use non-negative amounts and hours.';
-                break;
+                $issues[] = $label.' must be a non-negative number.';
             }
         }
 
         $expenses = is_array($profile['expenses'] ?? null) ? $profile['expenses'] : [];
         $deductions = is_array($profile['deductions'] ?? null) ? $profile['deductions'] : [];
+        $expenseLabels = array_merge(...array_values(self::COST_SECTIONS));
 
         foreach ($expenses as $key => $record) {
             if (! is_array($record)) {
                 continue;
             }
-            $issues = array_merge($issues, $this->validateRecord((string) $key, $record, isPersonnel: isset(self::PERSONNEL_COSTS[$key])));
+            $label = self::PERSONNEL_COSTS[$key] ?? $expenseLabels[$key] ?? $key;
+            $issues = array_merge($issues, $this->validateRecord($label, $record));
         }
         foreach ($deductions as $key => $record) {
             if (! is_array($record)) {
                 continue;
             }
-            $issues = array_merge($issues, $this->validateRecord((string) $key, $record, isPersonnel: false));
+            $label = self::ACTUAL_DEDUCTIONS[$key] ?? $key;
+            $issues = array_merge($issues, $this->validateRecord($label, $record));
         }
 
         return array_values(array_unique($issues));
@@ -360,12 +364,10 @@ final class MatchDirectorCostCalculator
      * @param  array<string, mixed>  $record
      * @return list<string>
      */
-    private function validateRecord(string $key, array $record, bool $isPersonnel): array
+    private function validateRecord(string $label, array $record): array
     {
         if (self::usesQuantity($record)) {
             if ($this->personnelAmount($record) === null) {
-                $label = self::PERSONNEL_COSTS[$key] ?? $key;
-
                 return [$label.' needs a whole quantity, a cost each and a positive whole number of days if used.'];
             }
 
@@ -379,14 +381,14 @@ final class MatchDirectorCostCalculator
             }
             $value = self::toFloat($record[$part]);
             if ($value === null || $value < 0) {
-                $issues[] = 'Use non-negative costs.';
+                $issues[] = $label.' must be a non-negative number in every column you filled in.';
                 break;
             }
         }
         $basis = (string) ($record['basis'] ?? '');
         $unit = self::toFloat($record['unit'] ?? null);
         if ($basis === 'revenue' && $unit !== null && $unit > 100) {
-            $issues[] = 'A percentage cost line must be 100% or less.';
+            $issues[] = $label.' percentage cost line must be 100% or less.';
         }
 
         return $issues;

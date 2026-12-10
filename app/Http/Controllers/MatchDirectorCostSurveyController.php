@@ -445,31 +445,31 @@ class MatchDirectorCostSurveyController extends Controller
             $out = fopen('php://output', 'w');
             fwrite($out, "\xEF\xBB\xBF"); // UTF-8 BOM for Excel
 
-            $rows = MatchDirectorCostSurveyResponse::query()->orderByDesc('submitted_at')->cursor();
-
+            // Single streaming pass. The previous implementation
+            // bootstrapped the header from a first query and then
+            // reopened the cursor with `->skip(1)` to emit the rest —
+            // which SQLite rejects (`OFFSET` without `LIMIT` is a
+            // syntax error) and MariaDB tolerates only by accident.
+            // Keep the header derived from the first row's keys, but
+            // reuse the same cursor for the remaining rows.
             $columns = [];
-            $sampleRow = null;
-            foreach ($rows as $row) {
-                $sampleRow = $this->flattenForCsv($row);
-                $columns = array_keys($sampleRow);
-                break;
-            }
-            if ($sampleRow === null) {
-                fputcsv($out, ['id', 'respondent_name', 'organisation', 'status']);
-                fclose($out);
-
-                return;
-            }
-
-            fputcsv($out, $columns);
-            fputcsv($out, array_map([$this, 'csvCellSanitize'], array_values($sampleRow)));
-            foreach (MatchDirectorCostSurveyResponse::query()->orderByDesc('submitted_at')->skip(1)->cursor() as $row) {
+            $wroteHeader = false;
+            foreach (MatchDirectorCostSurveyResponse::query()->orderByDesc('submitted_at')->cursor() as $row) {
                 $flat = $this->flattenForCsv($row);
+                if (! $wroteHeader) {
+                    $columns = array_keys($flat);
+                    fputcsv($out, $columns);
+                    $wroteHeader = true;
+                }
                 $ordered = [];
                 foreach ($columns as $column) {
                     $ordered[] = $flat[$column] ?? '';
                 }
                 fputcsv($out, array_map([$this, 'csvCellSanitize'], $ordered));
+            }
+
+            if (! $wroteHeader) {
+                fputcsv($out, ['id', 'respondent_name', 'organisation', 'status']);
             }
 
             fclose($out);
@@ -632,6 +632,23 @@ class MatchDirectorCostSurveyController extends Controller
                 $flat[$prefix.'donated_value'] = $picture['donatedValue'] ?? null;
                 $flat[$prefix.'reusable_share_pct'] = $picture['reusableSharePct'] ?? null;
                 $flat[$prefix.'shooter_received'] = $picture['shooterReceived'] ?? null;
+
+                // Locked fee scenarios so SAPRF can crunch "how much
+                // would this match have cost through PayFast vs. the
+                // MD's actual routing" in a spreadsheet.
+                $fees = is_array($data['fees'] ?? null) ? $data['fees'] : [];
+                $flat[$prefix.'paid_entry_revenue'] = $fees['paidEntryRevenue'] ?? null;
+                $flat[$prefix.'paid_entries'] = $fees['paidEntries'] ?? null;
+                foreach (['allPayFast' => 'allpayfast', 'withDirect' => 'withdirect'] as $block => $slug) {
+                    $scenario = is_array($fees[$block] ?? null) ? $fees[$block] : [];
+                    $flat[$prefix.$slug.'_saprf'] = $scenario['saprf'] ?? null;
+                    $flat[$prefix.$slug.'_platform'] = $scenario['platform'] ?? null;
+                    $flat[$prefix.$slug.'_processing'] = $scenario['processing'] ?? null;
+                    $flat[$prefix.$slug.'_payout'] = $scenario['payout'] ?? null;
+                    $flat[$prefix.$slug.'_total_fees'] = $scenario['totalFees'] ?? null;
+                    $flat[$prefix.$slug.'_pct_of_revenue'] = $scenario['percentOfPaidRevenue'] ?? null;
+                    $flat[$prefix.$slug.'_balance_after_fees'] = $scenario['cashBalanceAfterFees'] ?? null;
+                }
             }
         }
 

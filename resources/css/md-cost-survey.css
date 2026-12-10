@@ -147,7 +147,28 @@
 }
 #md-cost-survey .fields + .fields,
 #md-cost-survey .fields + .help { margin-top: .75rem; }
-#md-cost-survey label.field { display: flex; flex-direction: column; gap: .25rem; min-width: 0; font-size: .9rem; font-weight: 550; }
+#md-cost-survey label.field {
+    display: flex;
+    flex-direction: column;
+    gap: .35rem;
+    min-width: 0;
+    font-size: .9rem;
+    font-weight: 550;
+    align-self: stretch; /* match row height so bottom-align works */
+}
+/* Grow the label text so inputs anchor at the bottom of the cell.
+   Without this, a two-line label pushes its input down while the
+   neighbouring single-line label leaves its input floating up — the
+   two inputs then sit at different y-positions on the same row. */
+#md-cost-survey label.field > span {
+    flex: 1 1 auto;
+    line-height: 1.3;
+}
+#md-cost-survey label.field > input,
+#md-cost-survey label.field > select,
+#md-cost-survey label.field > textarea {
+    margin-top: auto;
+}
 #md-cost-survey .wide { grid-column: 1 / -1; }
 
 #md-cost-survey input,

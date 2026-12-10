@@ -116,14 +116,33 @@ it('requires at least two words in the respondent name', function () {
     expect($response->json('issues'))->toContain('Enter your full name — first name and surname.');
 });
 
-it('rejects negative numeric fields', function () {
+it('rejects negative numeric fields and names the specific field in the error', function () {
+    // The lumped "Use non-negative amounts" message isn't actionable —
+    // the MD can't tell which input is bad. Each offending field should
+    // be named by its label.
     $payload = mdCostValidPayload(provincialProfile: ['cashSponsor' => '-100']);
     $response = $this->postJson('/surveys/match-director-costs', [
         'payload' => $payload,
         'submission_uuid' => Str::uuid()->toString(),
     ]);
     $response->assertStatus(422);
-    expect(implode(' ', $response->json('issues')))->toContain('non-negative');
+    $issuesJoined = implode(' ', $response->json('issues'));
+    expect($issuesJoined)->toContain('non-negative');
+    expect($issuesJoined)->toContain('Cash sponsorship');
+});
+
+it('names the offending cost line when an expense value is negative', function () {
+    $payload = mdCostValidPayload(provincialProfile: [
+        'expenses' => [
+            'range' => ['fixed' => '-500'],
+        ],
+    ]);
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => $payload,
+        'submission_uuid' => Str::uuid()->toString(),
+    ]);
+    $response->assertStatus(422);
+    expect(implode(' ', $response->json('issues')))->toContain('Range hire');
 });
 
 it('rejects directShare > 100', function () {
@@ -455,8 +474,18 @@ it('lets an admin see the index and export', function () {
         ->assertOk()
         ->assertHeader('Content-Type', 'application/json; charset=utf-8');
 
-    $this->actingAs($admin)->get(route('admin.md-cost-surveys.export.csv'))
-        ->assertOk();
+    $csv = $this->actingAs($admin)->get(route('admin.md-cost-surveys.export.csv'))
+        ->assertOk()
+        ->streamedContent();
+
+    // The fee-scenario columns are the headline reason SAPRF opens the
+    // CSV at all — without them the comparison has to be recomputed by
+    // hand for every row.
+    expect($csv)->toContain('r_provincial_club_CF_paid_entry_revenue');
+    expect($csv)->toContain('r_provincial_club_CF_allpayfast_total_fees');
+    expect($csv)->toContain('r_provincial_club_CF_allpayfast_pct_of_revenue');
+    expect($csv)->toContain('r_provincial_club_CF_allpayfast_balance_after_fees');
+    expect($csv)->toContain('r_provincial_club_CF_withdirect_total_fees');
 });
 
 it('sends a receipt email only to the owning browser', function () {

@@ -227,15 +227,25 @@ function mount(host, config) {
         if (hasClub(profile, format) && (number(profile.directShare) === null || number(profile.directShare) > 100)) {
             issues.push('Enter a direct club payment share from 0 to 100%.');
         }
-        const moneyFields = Object.keys(figures);
-        if (moneyFields.some(k => profile[k] !== '' && number(profile[k]) === null)) issues.push('Use non-negative amounts.');
+        // Name the offending money field instead of a lumped
+        // "non-negative" message — MDs can't act on a message that
+        // doesn't say which input is wrong.
+        const expenseLabels = Object.fromEntries(sections.flatMap(([, names]) => Object.entries(names)));
+        for (const key of Object.keys(figures)) {
+            if (profile[key] !== '' && number(profile[key]) === null) {
+                issues.push((figures[key] || key) + ' must be a non-negative number.');
+            }
+        }
         for (const [key, record] of [...Object.entries(profile.expenses), ...Object.entries(profile.deductions)]) {
+            const label = personnelCosts[key] || expenseLabels[key] || key;
             if (usesQuantity(record)) {
-                if (personnelAmount(record) == null) issues.push((personnelCosts[key] || key) + ' needs a whole quantity, a cost each and a positive whole number of days if used.');
+                if (personnelAmount(record) == null) issues.push(label + ' needs a whole quantity, a cost each and a positive whole number of days if used.');
                 continue;
             }
-            if (['fixed', 'daily', 'unit'].some(part => entered(record[part]) && number(record[part]) === null)) issues.push('Use non-negative costs.');
-            if (record.basis === 'revenue' && total(record.unit) > 100) issues.push('A percentage cost line must be 100% or less.');
+            if (['fixed', 'daily', 'unit'].some(part => entered(record[part]) && number(record[part]) === null)) {
+                issues.push(label + ' must be a non-negative number in every column you filled in.');
+            }
+            if (record.basis === 'revenue' && total(record.unit) > 100) issues.push(label + ' percentage cost line must be 100% or less.');
         }
         return Array.from(new Set(issues));
 

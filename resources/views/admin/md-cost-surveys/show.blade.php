@@ -130,21 +130,30 @@
                                 </dl>
                             </div>
 
-                            {{-- Locked-rate scenario --}}
+                            {{-- Locked-rate fees. Shows the actual charges
+                                 under the MD's selected directShare, plus a
+                                 side-by-side comparison with the all-PayFast
+                                 worst case so SAPRF can see what the match
+                                 would have cost if every paid entry had
+                                 settled through PayFast. --}}
                             <div>
-                                <h3 class="text-sm font-semibold uppercase tracking-wider text-stone-500">Locked-rate scenario</h3>
-                                <p class="mt-1 text-xs text-stone-500">PayFast card rate applied to all card entries; direct club payments bypass PayFast.</p>
+                                <h3 class="text-sm font-semibold uppercase tracking-wider text-stone-500">Locked-rate fees</h3>
+                                <p class="mt-1 text-xs text-stone-500">Provincial: R50 SAPRF + R50 Platform + PayFast. Club via PayFast: 3% + 3% + PayFast. Club self-managed: no fees.</p>
                                 <dl class="mt-2 text-sm divide-y divide-stone-200">
                                     @php
                                         $s = $data['scenario'];
+                                        $fees = is_array($data['fees'] ?? null) ? $data['fees'] : null;
+                                        $withDirect = is_array($fees['withDirect'] ?? null) ? $fees['withDirect'] : null;
+                                        $allPayFast = is_array($fees['allPayFast'] ?? null) ? $fees['allPayFast'] : null;
+                                        $pct = fn ($v) => $v === null ? '—' : number_format((float) $v, 2).'%';
                                         $scenarioRows = [
                                             'Direct club payments' => ($data['scenario']['directClubSharePct'] ?? null) === null ? '—' : $data['scenario']['directClubSharePct'] . '%',
                                             'SAPRF' => $money($s['federation'] ?? null),
                                             'Platform' => $money($s['platform'] ?? null),
                                             'PayFast processing' => $money($s['gateway'] ?? null),
                                             'PayFast payout' => $money($s['payout'] ?? null),
-                                            'Total deductions' => $money($s['totalDeductions'] ?? null),
-                                            'Cash balance (scenario)' => $money($s['cashBalance'] ?? null),
+                                            'Total fees' => $money($s['totalDeductions'] ?? null),
+                                            'Cash balance after fees' => $money($s['cashBalance'] ?? null),
                                             'Scenario break-even fee' => $money($s['breakEvenFee'] ?? null),
                                             'Scenario break-even attendance' => $s['breakEvenAttendance'] ?? '—',
                                         ];
@@ -156,6 +165,36 @@
                                         </div>
                                     @endforeach
                                 </dl>
+
+                                @if($allPayFast)
+                                    <div class="mt-4 rounded-lg border border-stone-200 bg-stone-50 p-3">
+                                        <div class="text-xs font-semibold uppercase tracking-wider text-stone-500">Fee routing comparison</div>
+                                        <div class="mt-2 grid grid-cols-3 gap-2 text-xs text-stone-600">
+                                            <div></div>
+                                            <div class="text-right font-semibold">All through PayFast</div>
+                                            <div class="text-right font-semibold">With direct club pmts</div>
+                                        </div>
+                                        @foreach([
+                                            'SAPRF' => 'saprf',
+                                            'Platform' => 'platform',
+                                            'PayFast processing' => 'processing',
+                                            'PayFast payout' => 'payout',
+                                            'Total fees' => 'totalFees',
+                                            'Cash balance after fees' => 'cashBalanceAfterFees',
+                                        ] as $label => $key)
+                                            <div class="mt-1 grid grid-cols-3 gap-2 text-sm">
+                                                <div class="text-stone-500">{{ $label }}</div>
+                                                <div class="font-mono text-right text-stone-900">{{ $money($allPayFast[$key] ?? null) }}</div>
+                                                <div class="font-mono text-right text-stone-900">{{ $money(($withDirect ?? $allPayFast)[$key] ?? null) }}</div>
+                                            </div>
+                                        @endforeach
+                                        <div class="mt-1 grid grid-cols-3 gap-2 text-sm">
+                                            <div class="text-stone-500">% of paid revenue</div>
+                                            <div class="font-mono text-right text-stone-900">{{ $pct($allPayFast['percentOfPaidRevenue'] ?? null) }}</div>
+                                            <div class="font-mono text-right text-stone-900">{{ $pct(($withDirect ?? $allPayFast)['percentOfPaidRevenue'] ?? null) }}</div>
+                                        </div>
+                                    </div>
+                                @endif
                             </div>
                         </div>
 
