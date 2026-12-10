@@ -418,6 +418,27 @@ function mount(host, config) {
             <input type="number" min="${min}" step="${step}" aria-label="${escapeHtml(label)}" data-path="${path}" value="${escapeHtml(value)}"></label>`;
     }
 
+    // Paired slider + number box for percentage fields (gateway %, club
+    // payments collected outside PayFast %). Both controls share the
+    // same data-path so applyEdit() writes to one source of truth; a
+    // small `.pct-pair` sibling-sync hook below keeps the two visually
+    // in step without a full re-render on every drag tick.
+    function percentSlider(label, path, value, { scope = 'profile', hint = '' } = {}) {
+        const stored = value === '' || value == null ? '' : String(value);
+        const sliderValue = stored === '' ? '0' : stored;
+        return `<div class="pct-pair" role="group" aria-label="${escapeHtml(label)}">
+            <input type="range" min="0" max="100" step="0.5" value="${escapeHtml(sliderValue)}"
+                   data-scope="${scope}" data-path="${path}" aria-label="${escapeHtml(label + ' slider')}">
+            <label class="pct-numbox">
+                <input type="number" min="0" max="100" step="0.1"
+                       value="${escapeHtml(stored)}"
+                       data-scope="${scope}" data-path="${path}" aria-label="${escapeHtml(label + ' value')}">
+                <span aria-hidden="true">%</span>
+            </label>
+            ${hint ? `<p class="pct-hint help">${escapeHtml(hint)}</p>` : ''}
+        </div>`;
+    }
+
     function expenseGrid(names, collection, profile) {
         const header = '<span class="col-label">Cost line</span><span class="col-label">Once-off (R)</span><span class="col-label">Per day (R)</span><span class="col-label">Per attendee (R)</span>';
         return `<div class="expense-grid">${header}${Object.entries(names).map(([key, label]) => {
@@ -446,13 +467,15 @@ function mount(host, config) {
             const record = profile.deductions[row.key] || {};
             const value = record.unit ?? '';
             const path = 'deductions.' + row.key + '.unit';
-            const maxAttr = row.max != null ? ` max="${row.max}"` : '';
+            const control = row.key === 'gateway'
+                ? percentSlider(row.caption, path, value)
+                : `<label class="field">
+                    <span>${escapeHtml(row.caption)}</span>
+                    <input type="number" min="0" step="${row.step}"${row.max != null ? ` max="${row.max}"` : ''} data-scope="profile" data-path="${path}" value="${escapeHtml(value)}" aria-label="${escapeHtml(row.label + ' ' + row.caption)}">
+                </label>`;
             return `<div class="deduction-row">
                 <div class="deduction-label"><strong>${escapeHtml(row.label)}</strong><span class="help">${escapeHtml(row.hint)}</span></div>
-                <label class="field">
-                    <span>${escapeHtml(row.caption)}</span>
-                    <input type="number" min="0" step="${row.step}"${maxAttr} data-scope="profile" data-path="${path}" value="${escapeHtml(value)}" aria-label="${escapeHtml(row.label + ' ' + row.caption)}">
-                </label>
+                ${control}
             </div>`;
         }).join('')}</div>`;
     }
@@ -557,8 +580,8 @@ function mount(host, config) {
             </section>
             ${hasClub(profile, format) ? `<section class="panel">
                 <h3>How did club shooters pay?</h3>
-                <div class="fields">${numeric('Club payments collected outside PayFast (%)', 'directShare', { max: 100 })}</div>
-                <p class="help">Enter 100 if you collected all club payments yourself. Leave it at 0 if all went through PayFast. This only changes the fee estimate.</p>
+                ${percentSlider('Club payments collected outside PayFast (%)', 'directShare', profile.directShare)}
+                <p class="help">Slide to 100 if you collected all club payments yourself. Leave it at 0 if all went through PayFast. This only changes the fee estimate.</p>
             </section>` : ''}
         </div><aside class="panel live" id="live" aria-label="Match totals"></aside></div>
         <div class="step-actions">${nextButton(format)}</div>`;
@@ -778,6 +801,16 @@ function mount(host, config) {
         for (const part of parts) container = container[part] ??= {};
         if (control.validity.badInput) container[last] = 'invalid';
         else container[last] = control.value;
+
+        // Paired slider + number box: when one moves, mirror the value
+        // into the other so the UI stays coherent while dragging.
+        const pair = control.closest('.pct-pair');
+        if (pair) {
+            const selector = `[data-path="${key.replace(/"/g, '\\"')}"]`;
+            for (const partner of pair.querySelectorAll(selector)) {
+                if (partner !== control) partner.value = control.value;
+            }
+        }
 
         if (key.startsWith('expenses.') && ['quantity', 'unitPrice', 'paidDays'].includes(last)) {
             const staffKey = parts[1];

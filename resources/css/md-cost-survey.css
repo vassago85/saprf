@@ -242,6 +242,46 @@
     #md-cost-survey .deduction-row input[type=number] { max-width: none; }
 }
 
+#md-cost-survey .pct-pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: .75rem;
+    min-width: 0;
+}
+#md-cost-survey .pct-pair input[type=range] {
+    width: 100%;
+    accent-color: var(--md-accent);
+    cursor: pointer;
+    padding: 0;
+    background: transparent;
+    border: 0;
+}
+#md-cost-survey .pct-pair input[type=range]:focus-visible {
+    outline: 2px solid var(--md-accent);
+    outline-offset: 4px;
+    border-radius: 2px;
+}
+#md-cost-survey .pct-numbox {
+    display: inline-flex;
+    align-items: center;
+    gap: .25rem;
+    font-weight: 550;
+}
+#md-cost-survey .pct-numbox input[type=number] {
+    width: 4.5rem;
+    text-align: right;
+    font-family: var(--md-mono);
+    padding: .35rem .4rem;
+}
+#md-cost-survey .pct-numbox span { color: var(--md-muted); font-family: var(--md-mono); }
+#md-cost-survey .pct-hint {
+    grid-column: 1 / -1;
+    font-size: .78rem;
+    color: var(--md-muted);
+    margin: 0;
+}
+
 #md-cost-survey .provisions {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
