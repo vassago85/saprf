@@ -23,6 +23,7 @@ use App\Models\User;
 use Carbon\Carbon;
 use Database\Seeders\DivisionCategorySeeder;
 use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
 
 beforeEach(function () {
@@ -86,9 +87,9 @@ function seedImpactRegistration(MatchEvent $match, string $name, string $saprf, 
 }
 
 /**
- * @return \Illuminate\Support\Collection<string, array<string, string>>
+ * @return Collection<string, array<string, string>>
  */
-function impactExportByName(string $csv): \Illuminate\Support\Collection
+function impactExportByName(string $csv): Collection
 {
     return collect(impactExportRows($csv))->keyBy(
         fn (array $row) => trim($row['First Name'].' '.$row['Last Name'])
@@ -137,13 +138,17 @@ it('emits an empty Squad column on every row so Impact Scoring does not create o
 
     // Header + three shooters.
     expect($rows)->toHaveCount(4);
-    expect($rows[0])->toBe('Email,"First Name","Last Name",Phone,Squad,Division,Categories,"Member Number"');
+    expect($rows[0])->toBe('Email,"First Name","Last Name",Phone,Squad,Division,Categories');
+    expect($csv)->not->toContain('Member Number')
+        ->not->toContain('972')
+        ->not->toContain('1745')
+        ->not->toContain('474');
 
     // Squad is the fifth field. A per-shooter counter here would read
     // "1", "2", or "3" and Impact would create one squad per shooter.
     foreach (array_slice($rows, 1) as $row) {
         $cols = str_getcsv($row);
-        expect($cols)->toHaveCount(8);
+        expect($cols)->toHaveCount(7);
         expect($cols[4])->toBe('');
     }
 });
@@ -188,17 +193,18 @@ it('keeps both registrations when they share an email on the entry', function ()
         ->get(route('matches.export-impact-scoring', $this->match))
         ->assertOk();
 
-    $byName = impactExportByName($response->streamedContent());
+    $csv = $response->streamedContent();
+    $byName = impactExportByName($csv);
 
     expect($byName)->toHaveCount(2);
     expect($byName['First Shooter']['Email'])->toBe('first.shooter@example.test');
     expect($byName['First Shooter']['First Name'])->toBe('First');
     expect($byName['First Shooter']['Last Name'])->toBe('Shooter');
-    expect($byName['First Shooter']['Member Number'])->toBe('910');
     // The entry copied the other shooter's address, but this account has its own.
     expect($byName['Duplicate Shooter']['Email'])->toBe('duplicate.shooter@example.test');
     expect($byName['Duplicate Shooter']['Division'])->toBe('Factory');
-    expect($byName['Duplicate Shooter']['Member Number'])->toBe('911');
+    expect($csv)->not->toContain('910')
+        ->not->toContain('911');
 });
 
 it('excludes cancelled registrations from the export', function () {
@@ -322,7 +328,8 @@ it('exports a managed member on their own row when they share the parent email',
         ->get(route('matches.export-impact-scoring', $this->match))
         ->assertOk();
 
-    $byName = impactExportByName($response->streamedContent());
+    $csv = $response->streamedContent();
+    $byName = impactExportByName($csv);
 
     expect($byName)->toHaveCount(2);
     expect($byName['Stephan van der Merwe'])->toMatchArray([
@@ -332,7 +339,6 @@ it('exports a managed member on their own row when they share the parent email',
         'Phone' => '0821111111',
         'Division' => 'Open',
         'Categories' => '',
-        'Member Number' => '1001',
     ]);
     expect($byName['Pierre van der Merwe'])->toMatchArray([
         'Email' => '',
@@ -342,8 +348,9 @@ it('exports a managed member on their own row when they share the parent email',
         'Squad' => '',
         'Division' => '',
         'Categories' => 'Junior',
-        'Member Number' => '1842',
     ]);
+    expect($csv)->not->toContain('1001')
+        ->not->toContain('1842');
 });
 
 it('uses a managed member own email and phone when they have them', function () {
@@ -382,7 +389,8 @@ it('uses a managed member own email and phone when they have them', function () 
         ->get(route('matches.export-impact-scoring', $this->match))
         ->assertOk();
 
-    $row = impactExportRows($response->streamedContent())[0];
+    $csv = $response->streamedContent();
+    $row = impactExportRows($csv)[0];
 
     expect($row)->toMatchArray([
         'Email' => 'own.contact.junior@example.test',
@@ -390,8 +398,8 @@ it('uses a managed member own email and phone when they have them', function () 
         'Last Name' => 'Contact Junior',
         'Phone' => '0830000000',
         'Categories' => 'Junior',
-        'Member Number' => '1843',
     ]);
+    expect($csv)->not->toContain('1843');
 });
 
 it('writes an impact email into the file and leaves the saprf login alone', function () {

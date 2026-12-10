@@ -14,15 +14,15 @@ use Illuminate\Support\Collection;
  * member's entry stores the parent's address, so two registrations can share
  * one email. The person who owns that address keeps it. The other row is
  * still written, with Email left blank, so the shooter stays on the list
- * for indemnity with their own name, phone, division, category and member
- * number. A registration with no email at all is omitted and reported.
+ * for indemnity with their own name, phone, division and category. A
+ * registration with no email at all is omitted and reported.
  *
  * Impact stores a full name from First Name and Last Name together
  * (https://www.impactscoring.net/match/view-shooters-csv-format). The first
  * word is the first name and the remainder is the last name, so
- * "van der Merwe" stays intact. Member Number is the SAPRF number, which
- * is how a shooter is checked when their Impact email or display name
- * differs from the SAPRF account. An entry's impact_email replaces the
+ * "van der Merwe" stays intact. Member Number is left out: Impact uses
+ * that column to attach an existing shooter, and a SAPRF number can match
+ * someone else's Impact profile. An entry's impact_email replaces the
  * SAPRF login in this file only.
  */
 class ImpactShooterExport
@@ -48,7 +48,7 @@ class ImpactShooterExport
     {
         $registrations = $match->registrations()
             ->where('registration_status', '!=', 'cancelled')
-            ->with(['user.membership', 'user.parent', 'division'])
+            ->with(['user.parent', 'division'])
             ->orderBy('registered_at')
             ->orderBy('id')
             ->get();
@@ -79,7 +79,7 @@ class ImpactShooterExport
         }
 
         return [
-            'headers' => ['Email', 'First Name', 'Last Name', 'Phone', 'Squad', 'Division', 'Categories', 'Member Number'],
+            'headers' => ['Email', 'First Name', 'Last Name', 'Phone', 'Squad', 'Division', 'Categories'],
             'rows' => $rows,
             'omitted' => $omitted,
         ];
@@ -144,11 +144,6 @@ class ImpactShooterExport
         return $name !== '' ? $name : trim((string) $registration->shooter_name);
     }
 
-    private function memberNumber(MatchRegistration $registration): string
-    {
-        return trim((string) ($registration->user?->membership?->saprf_number ?? ''));
-    }
-
     /**
      * Impact keeps the full name when First Name and Last Name are separate.
      * The first word is the first name and the remainder is the last name.
@@ -179,7 +174,6 @@ class ImpactShooterExport
         $category = $slug !== null ? (self::CATEGORY_BY_SLUG[$slug] ?? '') : '';
         $division = $category !== '' ? '' : ($registration->division?->name ?: '');
         [$firstName, $lastName] = $this->splitName($this->nameFor($registration));
-        $saprfNumber = $this->memberNumber($registration);
 
         return [
             $email,
@@ -189,7 +183,6 @@ class ImpactShooterExport
             $squad,
             $division,
             $category,
-            $saprfNumber,
         ];
     }
 }
