@@ -204,7 +204,10 @@ function mount(host, config) {
 
     function validation(profile, format) {
         if (profile.basis === 'na') return [];
-        if (!profile.basis) return ['Choose actual, estimated or not applicable.'];
+        // An empty basis means the MD hasn't started this format yet.
+        // Not an error — just skipped on submit. The `anyAnswered` check
+        // in responseIssues() still blocks a wholly-empty submission.
+        if (!profile.basis) return [];
         const issues = [];
         if (!profile.province) issues.push('Choose a province.');
         if (isProv(format) && !profile.subtype) issues.push('Choose provincial, club or combined.');
@@ -651,6 +654,8 @@ function mount(host, config) {
         const pending = allProfiles()
             .map(({ format, code, profile }) => ({ format, code, messages: validation(profile, format) }))
             .filter(item => item.messages.length);
+        const notStarted = allProfiles()
+            .filter(({ profile }) => !profile.basis);
         const respondentIssues = issues.filter(issue => issue.scope === 'respondent' || issue.scope === 'overall');
 
         $('workspace').innerHTML = `
@@ -658,6 +663,9 @@ function mount(host, config) {
                 <h2 id="profile-title" tabindex="-1">Review &amp; submit</h2>
                 <p class="help">Review the sections below. When you're ready, hit Submit — your answers will be saved to SAPRF.</p>
                 ${respondentIssues.length ? `<div class="notice error">${respondentIssues.map(issue => `<div>${escapeHtml(issue.message)}</div>`).join('')}</div>` : ''}
+                ${notStarted.length ? `<div class="notice">You can submit now and come back later. These formats aren't started yet and will be skipped:
+                    <ul>${notStarted.map(({ format, code }) => `<li>${escapeHtml(format.label)}${activeDisciplines().length > 1 ? ' · ' + escapeHtml(code) : ''}</li>`).join('')}</ul>
+                </div>` : ''}
                 <div class="actions">
                     <button type="button" class="primary" id="md-submit" ${alreadySubmitted ? '' : ''}>${alreadySubmitted ? 'Resubmit survey' : 'Submit survey'}</button>
                     <span id="md-submit-status" class="save-status" role="status"></span>

@@ -229,8 +229,11 @@ final class MatchDirectorCostCalculator
             return [];
         }
 
+        // Empty basis = MD hasn't started this format. Submit skips it —
+        // the top-level validate() still blocks if *every* selected format
+        // is unanswered via the `anyAnswered` guard.
         if ($basis === '') {
-            return ['Choose actual, estimated or not applicable.'];
+            return [];
         }
 
         if (! in_array($basis, ['actual', 'estimated'], true)) {

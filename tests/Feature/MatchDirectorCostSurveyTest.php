@@ -432,6 +432,35 @@ it('sums capital props/gongs and other capex into cashBalanceAfterCapex', functi
     expect((float) $data['reported']['cashBalanceAfterCapex'])->toBe(-4250.0);
 });
 
+it('accepts a submit when some ticked formats are still not started', function () {
+    // MD ticks all three formats but only fills in Provincial / Club.
+    // The other two are "Not started" (basis=''). Must not block submit;
+    // results should only include the answered format with a real basis,
+    // and the two not-started ones are stored as 'not_started'.
+    $payload = mdCostValidPayload(
+        ['formats' => ['provincial_club', 'national_1_day', 'national_2_day']],
+        provincialProfile: ['paidMain' => '22', 'feeMain' => '350'],
+    );
+    $payload['profiles']['national_1_day']['CF']['basis'] = '';
+    $payload['profiles']['national_2_day']['CF']['basis'] = '';
+
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => $payload,
+        'submission_uuid' => Str::uuid()->toString(),
+    ]);
+    $response->assertOk();
+
+    $row = MatchDirectorCostSurveyResponse::query()->firstOrFail();
+    expect($row->results['selectedFormats'])
+        ->toBe(['provincial_club', 'national_1_day', 'national_2_day']);
+    expect($row->results['profiles']['provincial_club']['disciplines']['CF']['basis'])
+        ->toBe('actual');
+    expect($row->results['profiles']['national_1_day']['disciplines']['CF']['basis'])
+        ->toBe('not_started');
+    expect($row->results['profiles']['national_2_day']['disciplines']['CF']['basis'])
+        ->toBe('not_started');
+});
+
 it('ignores answers for formats the MD did not tick', function () {
     // MD only hosts Provincial / Club. They happen to have left blank
     // national_1_day data in the payload (would otherwise fail validation
