@@ -85,11 +85,17 @@ final class MatchDirectorCostCalculator
      * toggle.
      */
     public const RATES = [
-        // SAPRF + Platform are a flat R50 per paid entry — no percentage
-        // variant for club entries. The previous `federationClubPct` /
-        // `platformClubPct` were policy drift; dropped here.
+        // Provincial paid entries: a flat R50 per entry for both SAPRF
+        // and Platform, regardless of how the MD collected payment.
         'federationFlat' => 50.0,
         'platformFlat' => 50.0,
+        // Club paid entries: 3% of the club entry fee for SAPRF and
+        // Platform. Both are applied to the PayFast portion; for the
+        // directly-collected portion (`directShare`), SAPRF drops to 0
+        // but Platform is still charged (the platform tracks the listing
+        // regardless of how the shooter paid).
+        'federationClubPct' => 3.0,
+        'platformClubPct' => 3.0,
         // PayFast card processing: 3.2% + R2 per payment, plus 15% VAT
         // on the processing, plus one R8.70 payout fee per settlement
         // (regardless of how many payments settle in it).
@@ -575,25 +581,24 @@ final class MatchDirectorCostCalculator
         $directShare = max(0.0, min(100.0, self::toFloat($profile['directShare'] ?? null) ?? 0.0)) / 100.0;
         // Two routings: "all paid entries went through PayFast" (direct
         // share treated as 0) and "actual routing per the MD's slider".
-        // Both share the same SAPRF + Platform totals (R50 per paid
-        // entry regardless of routing); only PayFast processing +
-        // payout differ.
+        // Both include the same provincial SAPRF + Platform + PayFast
+        // charges — those never move with `direct`. What differs is the
+        // club portion: at direct=0 everything is PayFast-charged; at
+        // direct=1 club entries drop SAPRF + PayFast but keep Platform.
         $allPayFast = $this->paymentsFor($mainPaid, $clubPaid, $mainFee, $clubFee, 0.0);
         $withDirect = $this->paymentsFor($mainPaid, $clubPaid, $mainFee, $clubFee, $directShare);
-        $scenarioTotal = $allPayFast['federation'] + $allPayFast['platform'] + $allPayFast['gateway'] + $allPayFast['payout'];
+        $withDirectTotal = $withDirect['federation'] + $withDirect['platform'] + $withDirect['gateway'] + $withDirect['payout'];
 
         $feeAtZero = $this->paymentTotal($this->paymentsFor($mainPaid, $clubPaid, 0.0, 0.0, $directShare));
         $feeAtOne = $this->paymentTotal($this->paymentsFor($mainPaid, $clubPaid, 1.0, 1.0, $directShare));
         $recoveryAtZero = $fixedOperatingBalance - $operating['perAttendee'] * $attendance;
 
         $fees = [
-            'saprf' => self::round($allPayFast['federation']),
-            'platform' => self::round($allPayFast['platform']),
             'paidEntryRevenue' => self::round($gross),
             'paidEntries' => $paid,
-            'allPayFast' => $this->payFastScenario($mainPaid, $clubPaid, $mainFee, $clubFee, 0.0, $gross),
+            'allPayFast' => $this->feeScenario($mainPaid, $clubPaid, $mainFee, $clubFee, 0.0, $gross),
             'withDirect' => $hasClub
-                ? $this->payFastScenario($mainPaid, $clubPaid, $mainFee, $clubFee, $directShare, $gross)
+                ? $this->feeScenario($mainPaid, $clubPaid, $mainFee, $clubFee, $directShare, $gross)
                 : null,
         ];
 
@@ -620,23 +625,24 @@ final class MatchDirectorCostCalculator
             ),
         ];
 
-        // `scenario` is kept for backward compatibility with the admin
-        // view — it mirrors the worst-case ("all through PayFast") shape
-        // the old UI showed. New callers should prefer the `fees` block
-        // above, which also carries the "with direct club payments" row
-        // for combined matches.
+        // `scenario` carries the actually-charged ("with your direct
+        // club payments") figures so the admin view and the
+        // cash-balance metric stay consistent with the MD's selected
+        // routing. The all-PayFast worst-case still lives in
+        // `fees.allPayFast` for the side-by-side comparison row in the
+        // live panel.
         $scenario = [
-            'federation' => self::round($allPayFast['federation']),
-            'platform' => self::round($allPayFast['platform']),
-            'gateway' => self::round($allPayFast['gateway']),
-            'payout' => self::round($allPayFast['payout']),
+            'federation' => self::round($withDirect['federation']),
+            'platform' => self::round($withDirect['platform']),
+            'gateway' => self::round($withDirect['gateway']),
+            'payout' => self::round($withDirect['payout']),
             'gatewayPaid' => self::round($withDirect['gatewayPaid']),
-            'totalDeductions' => self::round($scenarioTotal),
-            'cashBalance' => self::round($gross + $cashSupport - $operatingCashCost - $scenarioTotal),
+            'totalDeductions' => self::round($withDirectTotal),
+            'cashBalance' => self::round($gross + $cashSupport - $operatingCashCost - $withDirectTotal),
             'breakEvenFee' => self::minimumFee($recoveryAtZero - $feeAtZero, $paid * $rateBeforeFees - ($feeAtOne - $feeAtZero), $paid),
             'breakEvenAttendance' => self::minimumAttendance(
-                $fixedOperatingBalance - $allPayFast['payout'],
-                $grossPerAttendee * $rateBeforeFees - $operating['perAttendee'] - ($scenarioTotal - $allPayFast['payout']) / $attendance,
+                $fixedOperatingBalance - $withDirect['payout'],
+                $grossPerAttendee * $rateBeforeFees - $operating['perAttendee'] - ($withDirectTotal - $withDirect['payout']) / $attendance,
             ),
             'directClubSharePct' => $hasClub ? (self::toFloat($profile['directShare'] ?? null) ?? 0.0) : null,
             'payFastCardSharePct' => 100.0,
@@ -706,28 +712,42 @@ final class MatchDirectorCostCalculator
     }
 
     /**
-     * SAPRF + Platform + PayFast fees for a given payment routing, from
-     * the locked RATES. Policy:
-     *   - SAPRF + Platform: R50 per paid entry (provincial AND club),
-     *     irrespective of how the payment was collected.
-     *   - PayFast: 3.2% + R2 per payment × 1.15 VAT on processing, plus
-     *     one R8.70 payout fee if ANY payment routed through PayFast.
+     * SAPRF + Platform + PayFast fees for a given club-payment routing,
+     * from the locked RATES.
+     *
+     * Routing rules (`$direct` = share 0..1 of club paid entries that
+     * the MD collected directly to the club, outside PayFast):
+     *   - Provincial: flat R50 SAPRF + R50 Platform + PayFast processing
+     *     on every paid provincial entry. The `direct` share NEVER
+     *     changes provincial charges.
+     *   - Club through PayFast (`clubPaid * (1 - direct)` entries):
+     *     3% SAPRF + 3% Platform of the club fee, PayFast processing on
+     *     their revenue.
+     *   - Club collected directly (`clubPaid * direct` entries):
+     *     0 SAPRF, 3% Platform of the club fee, no PayFast.
+     *   - Payout fee R8.70 charged once if ANY paid entry routes through
+     *     PayFast (always true when there are provincial entries).
      *   - Free entries incur none of the three.
-     *   - Direct club payments (`$direct` = share 0..1 of club paid
-     *     entries collected outside PayFast) bypass the PayFast
-     *     processing + payout.
      *
      * @return array{federation: float, platform: float, gateway: float, payout: float, gatewayPaid: float}
      */
     private function paymentsFor(int $mainPaid, int $clubPaid, float $mainFee, float $clubFee, float $direct): array
     {
-        $paid = $mainPaid + $clubPaid;
-        $gatewayPaid = $mainPaid + $clubPaid * (1 - $direct);
-        $gatewayRevenue = $mainPaid * $mainFee + $clubPaid * (1 - $direct) * $clubFee;
+        $clubViaPayFast = $clubPaid * (1 - $direct);
+        $gatewayPaid = $mainPaid + $clubViaPayFast;
+        $gatewayRevenue = $mainPaid * $mainFee + $clubViaPayFast * $clubFee;
+
+        $provincialFederation = $mainPaid * self::RATES['federationFlat'];
+        $provincialPlatform = $mainPaid * self::RATES['platformFlat'];
+        $clubFederation = $clubViaPayFast * $clubFee * self::RATES['federationClubPct'] / 100.0;
+        // Platform charges every club entry at 3%, both PayFast and
+        // direct — the platform tracks the listing regardless of how
+        // payment was collected.
+        $clubPlatform = $clubPaid * $clubFee * self::RATES['platformClubPct'] / 100.0;
 
         return [
-            'federation' => $paid * self::RATES['federationFlat'],
-            'platform' => $paid * self::RATES['platformFlat'],
+            'federation' => $provincialFederation + $clubFederation,
+            'platform' => $provincialPlatform + $clubPlatform,
             'gateway' => ($gatewayRevenue * self::RATES['cardPct'] / 100.0 + $gatewayPaid * self::RATES['cardFixed']) * (1 + self::RATES['gatewayVatPct'] / 100.0),
             'payout' => $gatewayPaid > 0 ? self::RATES['payout'] : 0.0,
             'gatewayPaid' => $gatewayPaid,
@@ -735,30 +755,36 @@ final class MatchDirectorCostCalculator
     }
 
     /**
-     * Rich PayFast-scenario breakdown for one direct-club-share value:
-     * card processing, payout fee, total, and that total as a percentage
-     * of total paid entry revenue (not reduced by direct payments —
-     * the denominator is the match's gross paid entry revenue, so the
-     * two combined-match rows ("all through PayFast" vs "with your
-     * direct club payments") share the same base and are directly
-     * comparable).
+     * Rich fee breakdown for one direct-club-share scenario: SAPRF,
+     * Platform, PayFast processing, PayFast payout, the sum, and the
+     * sum as a percentage of total paid entry revenue (the denominator
+     * is the match's gross paid entry revenue — never reduced by the
+     * direct share — so the two combined-match rows "all through
+     * PayFast" and "with your direct club payments" share the same
+     * base and are directly comparable).
      *
      * `percentOfPaidRevenue` is null when the match has no paid revenue
-     * at all (free match / no paid entries), so the UI can show a dash
-     * instead of dividing by zero.
+     * at all, so the UI can show a dash instead of dividing by zero.
      *
-     * @return array{processing: float, payout: float, total: float, percentOfPaidRevenue: float|null}
+     * @return array{saprf: float, platform: float, processing: float, payout: float, totalFees: float, percentOfPaidRevenue: float|null}
      */
-    private function payFastScenario(int $mainPaid, int $clubPaid, float $mainFee, float $clubFee, float $direct, float $paidRevenue): array
+    private function feeScenario(int $mainPaid, int $clubPaid, float $mainFee, float $clubFee, float $direct, float $paidRevenue): array
     {
         $payments = $this->paymentsFor($mainPaid, $clubPaid, $mainFee, $clubFee, $direct);
-        $total = $payments['gateway'] + $payments['payout'];
+        $totalFees = $payments['federation'] + $payments['platform'] + $payments['gateway'] + $payments['payout'];
 
         return [
+            'saprf' => self::round($payments['federation']),
+            'platform' => self::round($payments['platform']),
             'processing' => self::round($payments['gateway']),
             'payout' => self::round($payments['payout']),
-            'total' => self::round($total),
-            'percentOfPaidRevenue' => $paidRevenue > 0 ? self::round($total / $paidRevenue * 100.0) : null,
+            'totalFees' => self::round($totalFees),
+            'percentOfPaidRevenue' => $paidRevenue > 0 ? self::round($totalFees / $paidRevenue * 100.0) : null,
+            // Match the brief: "balance after fees, before other costs"
+            // = paid entry revenue - locked fees. Operating costs and
+            // capital are not folded in here (those live on the reported
+            // cash balance).
+            'cashBalanceAfterFees' => self::round($paidRevenue - $totalFees),
         ];
     }
 

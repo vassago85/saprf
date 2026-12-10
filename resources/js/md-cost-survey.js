@@ -271,17 +271,30 @@ function mount(host, config) {
     const lineCost = (model, attendance, revenue) =>
         model.fixed + model.perAttendee * attendance + model.revenueRate * revenue;
 
-    // Mirror of the server's `paymentsFor()`. SAPRF + Platform are a
-    // flat R50 per paid entry (provincial OR club). PayFast is only
-    // charged on the share of paid entries routed through PayFast —
-    // direct club payments bypass processing + payout.
+    // Mirror of the server's `paymentsFor()`. The three fee lines split
+    // asymmetrically between provincial and club:
+    //   - Provincial: R50 SAPRF + R50 Platform + PayFast on every entry
+    //     (never affected by `direct`).
+    //   - Club via PayFast (clubPaid × (1 − direct) entries): 3% SAPRF
+    //     + 3% Platform of club fee + PayFast.
+    //   - Club direct to club (clubPaid × direct): 0 SAPRF, 3% Platform
+    //     of club fee, no PayFast.
+    //   - Payout R8.70 once if anything settles through PayFast.
     function paymentsFor(mainPaid, clubPaid, mainFee, clubFee, direct) {
-        const paid = mainPaid + clubPaid;
-        const gatewayPaid = mainPaid + clubPaid * (1 - direct);
-        const gatewayRevenue = mainPaid * mainFee + clubPaid * (1 - direct) * clubFee;
+        const clubViaPayFast = clubPaid * (1 - direct);
+        const gatewayPaid = mainPaid + clubViaPayFast;
+        const gatewayRevenue = mainPaid * mainFee + clubViaPayFast * clubFee;
+
+        const provincialFederation = mainPaid * rates.federationFlat;
+        const provincialPlatform = mainPaid * rates.platformFlat;
+        const clubFederation = clubViaPayFast * clubFee * rates.federationClubPct / 100;
+        // Platform charges every club entry at 3% regardless of
+        // routing; direct payments keep the platform listing charge.
+        const clubPlatform = clubPaid * clubFee * rates.platformClubPct / 100;
+
         return {
-            federation: paid * rates.federationFlat,
-            platform: paid * rates.platformFlat,
+            federation: provincialFederation + clubFederation,
+            platform: provincialPlatform + clubPlatform,
             gateway: (gatewayRevenue * rates.cardPct / 100 + gatewayPaid * rates.cardFixed) * (1 + rates.gatewayVatPct / 100),
             payout: gatewayPaid > 0 ? rates.payout : 0,
             gatewayPaid,
@@ -289,16 +302,21 @@ function mount(host, config) {
     }
     const paymentTotal = (p) => p.federation + p.platform + p.gateway + p.payout;
 
-    // Rich PayFast scenario (processing + payout + % of total paid entry
-    // revenue). Percentage is null when no paid revenue — UI shows "—".
-    function payFastScenario(mainPaid, clubPaid, mainFee, clubFee, direct, paidRevenue) {
+    // Rich fee scenario for one direct-share value — SAPRF + Platform +
+    // PayFast processing + payout + total, with that total as % of paid
+    // entry revenue. Percentage is null when no paid revenue (UI shows "—").
+    function feeScenario(mainPaid, clubPaid, mainFee, clubFee, direct, paidRevenue) {
         const p = paymentsFor(mainPaid, clubPaid, mainFee, clubFee, direct);
-        const total = p.gateway + p.payout;
+        const totalFees = p.federation + p.platform + p.gateway + p.payout;
         return {
+            saprf: p.federation,
+            platform: p.platform,
             processing: p.gateway,
             payout: p.payout,
-            total,
-            percentOfPaidRevenue: paidRevenue > 0 ? total / paidRevenue * 100 : null,
+            totalFees,
+            percentOfPaidRevenue: paidRevenue > 0 ? totalFees / paidRevenue * 100 : null,
+            // "Balance after fees, before other costs" per the brief.
+            cashBalanceAfterFees: paidRevenue - totalFees,
         };
     }
 
@@ -344,18 +362,16 @@ function mount(host, config) {
         const directShare = percent(profile.directShare);
         const allPayFast = paymentsFor(mainPaid, clubPaid, mainFee, clubFee, 0);
         const withDirect = paymentsFor(mainPaid, clubPaid, mainFee, clubFee, directShare);
-        const scenarioTotal = paymentTotal(allPayFast);
+        const withDirectTotal = paymentTotal(withDirect);
         const feeAtZero = paymentTotal(paymentsFor(mainPaid, clubPaid, 0, 0, directShare));
         const feeAtOne = paymentTotal(paymentsFor(mainPaid, clubPaid, 1, 1, directShare));
         const recoveryAtZero = fixedOperatingBalance - operating.perAttendee * attendance;
         const fees = {
-            saprf: allPayFast.federation,
-            platform: allPayFast.platform,
             paidEntryRevenue: gross,
             paidEntries: paid,
-            allPayFast: payFastScenario(mainPaid, clubPaid, mainFee, clubFee, 0, gross),
+            allPayFast: feeScenario(mainPaid, clubPaid, mainFee, clubFee, 0, gross),
             withDirect: hasClub(profile, format)
-                ? payFastScenario(mainPaid, clubPaid, mainFee, clubFee, directShare, gross)
+                ? feeScenario(mainPaid, clubPaid, mainFee, clubFee, directShare, gross)
                 : null,
         };
         return {
@@ -373,12 +389,15 @@ function mount(host, config) {
             ),
             fees,
             scenario: {
-                ...allPayFast, totalDeductions: scenarioTotal,
-                cashBalance: gross + cashSupport - operatingCashCost - scenarioTotal,
+                ...withDirect, totalDeductions: withDirectTotal,
+                // Cash balance uses the MD's actual club-payment split
+                // so the metric matches the "With your direct club
+                // payments" row.
+                cashBalance: gross + cashSupport - operatingCashCost - withDirectTotal,
                 breakEvenFee: minimumFee(recoveryAtZero - feeAtZero, paid * rateBeforeFees - (feeAtOne - feeAtZero), paid),
                 breakEvenAttendance: minimumAttendance(
-                    fixedOperatingBalance - allPayFast.payout,
-                    grossPerAttendee * rateBeforeFees - operating.perAttendee - (scenarioTotal - allPayFast.payout) / attendance,
+                    fixedOperatingBalance - withDirect.payout,
+                    grossPerAttendee * rateBeforeFees - operating.perAttendee - (withDirectTotal - withDirect.payout) / attendance,
                 ),
             },
         };
@@ -686,15 +705,17 @@ function mount(host, config) {
 
     const metricRow = (label, value) => `<div class="metric"><span>${escapeHtml(label)}</span><span>${escapeHtml(value)}</span></div>`;
     const recovery = (value, formatter) => value == null ? 'Not attainable' : formatter(value);
-    // PayFast scenario row: leading percentage line + sub-amount under
-    // it, with a dash when paid revenue is zero.
+    // Fee-scenario row: leading percentage line + rand amount under
+    // it. The value is total fees (SAPRF + Platform + PayFast + payout)
+    // as a percentage of total paid entry revenue. Shows a dash when
+    // paid revenue is zero.
     const percentFormat = new Intl.NumberFormat('en-ZA', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const pctText = (value) => value == null ? '—' : percentFormat.format(value) + '%';
-    const payFastRow = (label, scenario) => `<div class="metric metric-stacked">
+    const feeScenarioRow = (label, scenario) => `<div class="metric metric-stacked">
         <span>${escapeHtml(label)}</span>
         <span class="metric-stack">
             <strong>${escapeHtml(pctText(scenario.percentOfPaidRevenue))}</strong>
-            <small>${escapeHtml(money(scenario.total))}</small>
+            <small>${escapeHtml(money(scenario.totalFees))}</small>
         </span>
     </div>`;
     function renderLive() {
@@ -728,12 +749,14 @@ function mount(host, config) {
                 <p class="help">Keeps the same mix of paid and free shooters and the same once-off and daily bills.</p>
             </details>
             <details id="live-scenario"${open('live-scenario')}><summary>Worst-case payment fees</summary>
-                <p class="help">SAPRF and Platform are R50 per paid entry (locked). PayFast is 3,2% + R2 per payment × 15% VAT, plus an R8,70 payout fee if anything settles through PayFast. Free entries pay nothing.</p>
-                ${metricRow('SAPRF', money(result.fees.saprf) + (result.fees.paidEntries ? ' (' + result.fees.paidEntries + ' paid × R50)' : ''))}
-                ${metricRow('Platform', money(result.fees.platform) + (result.fees.paidEntries ? ' (' + result.fees.paidEntries + ' paid × R50)' : ''))}
-                ${payFastRow('All paid entries through PayFast', result.fees.allPayFast)}
-                ${result.fees.withDirect ? payFastRow('With your direct club payments', result.fees.withDirect) : ''}
-                ${metricRow('Cash balance after fees', money(result.scenario.cashBalance))}
+                <p class="help">Locked rates. <b>Provincial:</b> R50 SAPRF + R50 Platform + PayFast per entry. <b>Club via PayFast:</b> 3% SAPRF + 3% Platform of the club fee + PayFast. <b>Club direct to club:</b> 0 SAPRF, 3% Platform, no PayFast. PayFast is 3,2% + R2 per payment × 15% VAT, plus an R8,70 payout fee once if anything settles through PayFast. Free entries pay nothing.</p>
+                ${metricRow('SAPRF', money((result.fees.withDirect || result.fees.allPayFast).saprf))}
+                ${metricRow('Platform', money((result.fees.withDirect || result.fees.allPayFast).platform))}
+                ${metricRow('PayFast processing', money((result.fees.withDirect || result.fees.allPayFast).processing))}
+                ${metricRow('PayFast payout', money((result.fees.withDirect || result.fees.allPayFast).payout))}
+                ${feeScenarioRow('All paid entries through PayFast', result.fees.allPayFast)}
+                ${result.fees.withDirect ? feeScenarioRow('With your direct club payments', result.fees.withDirect) : ''}
+                ${metricRow('Cash balance after fees', money((result.fees.withDirect || result.fees.allPayFast).cashBalanceAfterFees))}
                 ${metricRow('Scenario break-even fee', recovery(result.scenario.breakEvenFee, money))}
                 ${metricRow('Scenario break-even attendance', result.scenario.breakEvenAttendance == null ? 'Not attainable' : String(result.scenario.breakEvenAttendance))}
             </details>

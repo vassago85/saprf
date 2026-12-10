@@ -299,7 +299,9 @@ it('skips admin notification when none is configured', function () {
     Notification::assertNothingSent();
 });
 
-it('zeros out PayFast gateway fees when directShare is 100 on a combined event', function () {
+it('keeps provincial PayFast charges intact when directShare is 100 on a combined event', function () {
+    // Provincial always routes through PayFast — the direct-club setting
+    // must never change the provincial SAPRF, Platform or PayFast cost.
     $calculator = new MatchDirectorCostCalculator();
     $payload = mdCostValidPayload(provincialProfile: [
         'subtype' => 'combined',
@@ -307,28 +309,31 @@ it('zeros out PayFast gateway fees when directShare is 100 on a combined event',
         'feeMain' => '500',
         'paidClub' => '10',
         'feeClub' => '200',
-        'directShare' => '100', // all club payments collected outside PayFast
+        'directShare' => '100', // every club payment collected outside PayFast
     ]);
 
     $results = $calculator->calculateAll($payload);
     $fees = $results['profiles']['provincial_club']['disciplines']['CF']['fees'];
 
-    // SAPRF + Platform are a flat R50 per paid entry (20 paid × R50 = R1000),
-    // regardless of routing.
-    expect($fees['saprf'])->toBe(1000.0);
-    expect($fees['platform'])->toBe(1000.0);
-    // With directShare = 100 only the 10 provincial entries go through
-    // PayFast, so the "with direct club payments" row has a smaller total
-    // than the worst-case "all through PayFast" row.
-    expect($fees['withDirect']['total'])->toBeLessThan($fees['allPayFast']['total']);
-    expect($fees['withDirect']['payout'])->toBe(8.7); // provincial still settles → payout still charged
+    // Provincial (10 paid): R500 SAPRF + R500 Platform + 10 × (3.2% × 500 + 2) × 1.15
+    //   = 500 + 500 + 10 × 18 × 1.15 = 500 + 500 + 207.00.
+    // Club direct: 0 SAPRF, 3% platform × 500 × 10 = 60, no PayFast.
+    // Payout R8.70 (provincial routes through PayFast).
+    expect($fees['withDirect']['saprf'])->toBe(500.0);           // provincial only
+    expect($fees['withDirect']['platform'])->toBe(560.0);        // 500 provincial + 60 club direct platform
+    expect($fees['withDirect']['processing'])->toBe(207.00);     // provincial only
+    expect($fees['withDirect']['payout'])->toBe(8.7);            // provincial still settles
+    // All-PayFast charges everything through: adds club SAPRF 60 + club platform 0 + club PayFast.
+    expect($fees['allPayFast']['saprf'])->toBe(560.0);           // provincial 500 + club 3% × 500 × 10
+    expect($fees['allPayFast']['platform'])->toBe(560.0);        // same (platform unchanged by routing)
 });
 
-it('computes locked SAPRF, Platform and worst-case PayFast fees for the brief\u2019s combined example', function () {
-    // 30 provincial @ R800, 10 club @ R500, 10 free → paid revenue R29 000.
-    // Expected (per brief):
-    //  - All through PayFast: R1 167,90 (4,03%)
-    //  - With directShare = 100 %: R960,90 (3,31%)
+it('matches the brief\u2019s combined example: R24 532,10 all PayFast, R24 889,10 all direct', function () {
+    // 30 provincial @ R800, 10 club @ R500, 10 free → revenue R29 000.
+    // All PayFast: fees R4 467,90, balance after fees R24 532,10.
+    // All direct (directShare = 100): fees R4 110,90, balance R24 889,10.
+    // In both cases the 30 provincial entries still incur their full
+    // R1 500 SAPRF + R1 500 Platform + R952,20 PayFast + R8,70 payout.
     $calculator = new MatchDirectorCostCalculator();
     $payload = mdCostValidPayload(provincialProfile: [
         'subtype' => 'combined',
@@ -341,26 +346,32 @@ it('computes locked SAPRF, Platform and worst-case PayFast fees for the brief\u2
     ]);
 
     $results = $calculator->calculateAll($payload);
-    $fees = $results['profiles']['provincial_club']['disciplines']['CF']['fees'];
+    $profile = $results['profiles']['provincial_club']['disciplines']['CF'];
+    $fees = $profile['fees'];
 
     expect($fees['paidEntryRevenue'])->toBe(29000.0);
     expect($fees['paidEntries'])->toBe(40);
-    expect($fees['saprf'])->toBe(2000.0);   // 40 × R50
-    expect($fees['platform'])->toBe(2000.0); // 40 × R50
+    // All through PayFast: 1500 + 1500 + 952.20 + 150 + 150 + 207.00 + 8.70 = 4467.90
+    expect($fees['allPayFast']['totalFees'])->toBe(4467.9);
+    expect($fees['allPayFast']['percentOfPaidRevenue'])->toBe(15.41);
+    expect($fees['allPayFast']['cashBalanceAfterFees'])->toBe(24532.10);
 
-    expect($fees['allPayFast']['total'])->toBe(1167.9);
-    expect($fees['allPayFast']['percentOfPaidRevenue'])->toBe(4.03);
-    expect($fees['allPayFast']['payout'])->toBe(8.7);
-
-    // Swap directShare to 100 %: club payments bypass PayFast, provincial
-    // still settles through it.
+    // Flip directShare to 100: provincial stays, club drops SAPRF + PayFast
+    // but keeps Platform at 3% of club fee.
     $payload['profiles']['provincial_club']['CF']['directShare'] = '100';
     $results = $calculator->calculateAll($payload);
-    $fees = $results['profiles']['provincial_club']['disciplines']['CF']['fees'];
+    $profile = $results['profiles']['provincial_club']['disciplines']['CF'];
+    $fees = $profile['fees'];
 
-    expect($fees['withDirect']['total'])->toBe(960.9);
-    expect($fees['withDirect']['percentOfPaidRevenue'])->toBe(3.31);
-    expect($fees['withDirect']['payout'])->toBe(8.7); // still a payout because provincial settles
+    // withDirect: 1500 (prov SAPRF) + 1650 (prov Platform 1500 + club direct 150)
+    //           + 952.20 (prov PayFast) + 8.70 (payout) = 4110.90
+    expect($fees['withDirect']['saprf'])->toBe(1500.0);
+    expect($fees['withDirect']['platform'])->toBe(1650.0);
+    expect($fees['withDirect']['processing'])->toBe(952.20);
+    expect($fees['withDirect']['payout'])->toBe(8.7);
+    expect($fees['withDirect']['totalFees'])->toBe(4110.9);
+    expect($fees['withDirect']['percentOfPaidRevenue'])->toBe(14.18); // 4110.9 / 29000 × 100 = 14.1755...
+    expect($fees['withDirect']['cashBalanceAfterFees'])->toBe(24889.10);
 });
 
 it('charges no PayFast payout when every paid entry is collected outside PayFast', function () {
@@ -380,11 +391,10 @@ it('charges no PayFast payout when every paid entry is collected outside PayFast
 
     expect($fees['withDirect']['processing'])->toBe(0.0);
     expect($fees['withDirect']['payout'])->toBe(0.0);
-    expect($fees['withDirect']['total'])->toBe(0.0);
-    expect($fees['withDirect']['percentOfPaidRevenue'])->toBe(0.0);
-    // SAPRF + Platform still bill the 15 paid club entries.
-    expect($fees['saprf'])->toBe(750.0);
-    expect($fees['platform'])->toBe(750.0);
+    // SAPRF drops to 0 for direct club payments; Platform stays at 3% × club fee.
+    expect($fees['withDirect']['saprf'])->toBe(0.0);
+    expect($fees['withDirect']['platform'])->toBe(135.0); // 15 × 300 × 3%
+    expect($fees['withDirect']['totalFees'])->toBe(135.0);
 });
 
 it('leaves the PayFast percentage null when paid entry revenue is zero', function () {
