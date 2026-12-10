@@ -182,7 +182,7 @@ final class MatchDirectorCostCalculator
 
         $disciplines = (string) ($respondent['disciplines'] ?? '');
         if (! in_array($disciplines, ['CF', 'PR22', 'both'], true)) {
-            $issues[] = 'Choose CF, PR22, or both disciplines.';
+            $issues[] = 'Pick your discipline — Centrefire (PRS), Rimfire (PR22), or both.';
         }
 
         $profiles = is_array($payload['profiles'] ?? null) ? $payload['profiles'] : [];
@@ -463,6 +463,28 @@ final class MatchDirectorCostCalculator
 
     /**
      * @param  array<string, mixed>  $profile
+     * @return array<string, mixed>
+     */
+    private static function fullCostPicture(array $profile): array
+    {
+        $hours = self::toFloat($profile['volunteerHours'] ?? null);
+        $rate = self::toFloat($profile['volunteerRate'] ?? null);
+        $donated = self::toFloat($profile['donatedValue'] ?? null);
+        $share = self::toFloat($profile['reusableShare'] ?? null);
+        $received = self::trimOrNull($profile['shooterReceived'] ?? null);
+
+        return [
+            'volunteerHours' => $hours,
+            'volunteerRate' => $rate,
+            'volunteerCost' => ($hours !== null && $rate !== null) ? $hours * $rate : null,
+            'donatedValue' => $donated,
+            'reusableSharePct' => $share !== null ? max(0.0, min(100.0, $share)) : null,
+            'shooterReceived' => $received,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $profile
      * @param  array{id: string, label: string, days: int}  $format
      * @return array<string, mixed>
      */
@@ -484,6 +506,12 @@ final class MatchDirectorCostCalculator
             'isProvisional' => in_array($basis, ['actual', 'estimated'], true)
                 && $costsCompleteness !== 'complete'
                 && $costsCompleteness !== 'none',
+            // Optional "full cost picture" context — volunteer labour,
+            // donated items, what shooters got with entry, share of
+            // reusable equipment. Lets SAPRF compare volunteer-run to
+            // paid matches fairly. All nullable; `volunteerCost` is the
+            // derived hours × rate for admin display.
+            'fullCostPicture' => self::fullCostPicture($profile),
         ];
 
         if (! in_array($basis, ['actual', 'estimated'], true)) {

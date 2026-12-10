@@ -525,7 +525,9 @@ class MatchDirectorCostSurveyController extends Controller
         $respondent = $payload['respondent'];
         $respondent['name'] = is_scalar($respondent['name'] ?? null) ? (string) $respondent['name'] : '';
         $respondent['organisation'] = is_scalar($respondent['organisation'] ?? null) ? (string) $respondent['organisation'] : '';
-        $respondent['disciplines'] = is_scalar($respondent['disciplines'] ?? null) ? (string) $respondent['disciplines'] : 'CF';
+        // Disciplines is validated downstream; don't coerce an empty value
+        // into 'CF' here or the "pick your discipline" check never fires.
+        $respondent['disciplines'] = is_scalar($respondent['disciplines'] ?? null) ? (string) $respondent['disciplines'] : '';
         $payload['respondent'] = $respondent;
 
         return $payload;
@@ -621,6 +623,15 @@ class MatchDirectorCostSurveyController extends Controller
                 $flat[$prefix.'cash_balance'] = $data['reported']['reportedCashBalance'] ?? null;
                 $flat[$prefix.'break_even_fee'] = $data['reported']['breakEvenFee'] ?? null;
                 $flat[$prefix.'break_even_att'] = $data['reported']['breakEvenAttendance'] ?? null;
+                // Optional full-cost-picture context so SAPRF can compare
+                // volunteer-run matches to paid ones in the CSV.
+                $picture = is_array($data['fullCostPicture'] ?? null) ? $data['fullCostPicture'] : [];
+                $flat[$prefix.'volunteer_hours'] = $picture['volunteerHours'] ?? null;
+                $flat[$prefix.'volunteer_rate'] = $picture['volunteerRate'] ?? null;
+                $flat[$prefix.'volunteer_cost'] = $picture['volunteerCost'] ?? null;
+                $flat[$prefix.'donated_value'] = $picture['donatedValue'] ?? null;
+                $flat[$prefix.'reusable_share_pct'] = $picture['reusableSharePct'] ?? null;
+                $flat[$prefix.'shooter_received'] = $picture['shooterReceived'] ?? null;
             }
         }
 

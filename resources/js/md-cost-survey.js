@@ -52,24 +52,20 @@ function mount(host, config) {
         revenue: '% of entry revenue',
     };
 
-    // SAPRF / Platform / PayFast gateway all have known headline rates
-    // (R50/attendee, R50/attendee, ~3% of entry revenue). Pre-fill them
-    // so the MD only has to touch them if the match was different —
-    // waived SAPRF fee, in-house gateway, discount platform tier, etc.
-    // Overrides persist for the current browser session; each fresh load
-    // snaps back to these numbers (user decision 2026-12-10).
-    const defaultDeductions = () => ({
-        federation: { unit: '50' },
-        platform: { unit: '50' },
-        gateway: { basis: 'revenue', unit: '3' },
-    });
-
     const blank = () => ({
         basis: '', province: '', subtype: '', stages: '',
         paidMain: '', feeMain: '', paidClub: '', feeClub: '', free: '',
         ...Object.fromEntries(Object.keys(figures).map(key => [key, ''])),
-        observations: '', expenses: {}, deductions: defaultDeductions(),
+        observations: '', expenses: {}, deductions: {},
         directShare: '0',
+        // Optional "full cost picture" fields — unpaid volunteer time,
+        // donated items, what shooters got, share of reusable equipment
+        // cost allocated to this match. Let SAPRF compare volunteer-run
+        // and paid matches on a fair footing. All optional, not validated.
+        volunteerHours: '', volunteerRate: '',
+        donatedValue: '',
+        shooterReceived: '',
+        reusableShare: '',
         // Blank costs ≠ zero. MDs who submit with income filled in but
         // costs missing shouldn't look like the match made a R29 000
         // profit. '' = unanswered (blocks submit), 'complete' = every
@@ -82,11 +78,12 @@ function mount(host, config) {
 
     const emptyState = () => ({
         respondent: {
-            name: '', organisation: '', disciplines: 'CF', notes: '',
-            // Formats the MD actually hosts. Defaults to just Provincial /
-            // Club since that's the common case; MDs who run national
-            // matches tick the extras.
-            formats: ['provincial_club'],
+            // Discipline + formats start empty so a PR22 MD or a
+            // national-only MD can't accidentally submit the "Centrefire
+            // + Provincial / Club" defaults the previous build carried
+            // through. Submit is blocked until they pick.
+            name: '', organisation: '', disciplines: '', notes: '',
+            formats: [],
         },
         profiles: Object.fromEntries(formats.map(format => [format.id, { CF: blank(), PR22: blank() }])),
     });
@@ -94,21 +91,14 @@ function mount(host, config) {
     let state = emptyState();
     if (draft && typeof draft === 'object' && draft.respondent && draft.profiles) {
         state.respondent = { ...state.respondent, ...draft.respondent };
-        // Legacy drafts (pre-opt-in) don't carry `formats`. Fall back to
-        // the single-format default so the MD can still see what they had.
-        if (!Array.isArray(state.respondent.formats) || state.respondent.formats.length === 0) {
-            state.respondent.formats = ['provincial_club'];
+        if (!Array.isArray(state.respondent.formats)) {
+            state.respondent.formats = [];
         }
         for (const format of formats) {
             for (const code of Object.keys(disciplineLabels)) {
                 const sourceProfile = draft.profiles?.[format.id]?.[code];
                 if (sourceProfile && typeof sourceProfile === 'object') {
-                    const merged = { ...blank(), ...sourceProfile };
-                    // Preserve any extra deduction keys the draft had,
-                    // but always snap federation / platform / gateway back
-                    // to the canonical SAPRF/Platform/PayFast defaults.
-                    merged.deductions = { ...(merged.deductions || {}), ...defaultDeductions() };
-                    state.profiles[format.id][code] = merged;
+                    state.profiles[format.id][code] = { ...blank(), ...sourceProfile };
                 }
             }
         }
@@ -165,8 +155,10 @@ function mount(host, config) {
     // ── Helpers (ports from the HTML prototype) ─────────────────────────
 
     function activeDisciplines() {
-        const selection = state?.respondent?.disciplines || 'CF';
-        return selection === 'both' ? ['CF', 'PR22'] : [selection === 'PR22' ? 'PR22' : 'CF'];
+        const selection = state?.respondent?.disciplines || '';
+        if (selection === 'both') return ['CF', 'PR22'];
+        if (selection === 'CF' || selection === 'PR22') return [selection];
+        return [];
     }
 
     function selectedFormats() {
@@ -393,7 +385,7 @@ function mount(host, config) {
             <div class="fields">
                 ${input('Your full name', 'name', { placeholder: 'First and last name', required: true })}
                 ${input('Your club or organising group', 'organisation', { required: true })}
-                ${input('Discipline', 'disciplines', { options: { ...disciplineLabels, both: 'Centrefire and rimfire' } })}
+                ${input('Discipline', 'disciplines', { options: { '': 'Choose your discipline', ...disciplineLabels, both: 'Centrefire and rimfire' } })}
             </div>
             <fieldset class="format-picker">
                 <legend>Which match formats do you host? (tick all that apply)</legend>
@@ -474,34 +466,6 @@ function mount(host, config) {
         return `<div class="expense-grid">${header}${rows}${footer}</div>`;
     }
 
-    // Dedicated grid for the SAPRF / Platform / PayFast deductions. These
-    // three rows have known formulae (R50/paid shooter, R50/paid shooter,
-    // ~3% of entry revenue) that `defaultDeductions()` pre-fills. One
-    // input per row, labelled in its own units, so MDs don't have to
-    // think about "which column" for a fee they typically don't touch.
-    function deductionsGrid(profile) {
-        const rows = [
-            { key: 'federation', label: 'SAPRF', caption: 'R per paid shooter', step: '0.01', max: null, hint: 'Default R50 per paid entry. Change if your matchn had a waiver or a different rate.' },
-            { key: 'platform', label: 'Platform', caption: 'R per paid shooter', step: '0.01', max: null, hint: 'Default R50 per paid entry. Change if you used a different platform or got a discount.' },
-            { key: 'gateway', label: 'Gateway / bank / payout fees', caption: '% of entry fees collected', step: '0.1', max: 100, hint: 'Default 3% of entry revenue (covers PayFast card processing, VAT and payouts). Change if your bank statement says otherwise.' },
-        ];
-        return `<div class="deductions-grid">${rows.map(row => {
-            const record = profile.deductions[row.key] || {};
-            const value = record.unit ?? '';
-            const path = 'deductions.' + row.key + '.unit';
-            const control = row.key === 'gateway'
-                ? percentSlider(row.caption, path, value)
-                : `<label class="field">
-                    <span>${escapeHtml(row.caption)}</span>
-                    <input type="number" min="0" step="${row.step}"${row.max != null ? ` max="${row.max}"` : ''} data-scope="profile" data-path="${path}" value="${escapeHtml(value)}" aria-label="${escapeHtml(row.label + ' ' + row.caption)}">
-                </label>`;
-            return `<div class="deduction-row">
-                <div class="deduction-label"><strong>${escapeHtml(row.label)}</strong><span class="help">${escapeHtml(row.hint)}</span></div>
-                ${control}
-            </div>`;
-        }).join('')}</div>`;
-    }
-
     function personnelGrid(expenses) {
         const header = '<span class="col-label">Cost line</span><span class="col-label">How many?</span><span class="col-label">Cost each (R)</span><span class="col-label">Paid days</span><span class="col-label">Total (R)</span>';
         return `<div class="expense-grid personnel-grid">${header}${Object.entries(personnelCosts).map(([key, label]) => {
@@ -517,6 +481,15 @@ function mount(host, config) {
     }
 
     function renderProfile() {
+        // Guard: the respondent hasn't picked a discipline yet, so there's
+        // no profile to show. Nudge them back to the top.
+        if (activeDisciplines().length === 0) {
+            $('workspace').innerHTML = `<section class="panel">
+                <h2 id="profile-title" tabindex="-1">Pick your discipline first</h2>
+                <p class="help">Choose <b>Centrefire (PRS)</b>, <b>Rimfire (PR22)</b>, or both in the <b>Your details</b> section at the top of the page. Then come back to fill in this format.</p>
+            </section>`;
+            return;
+        }
         const format = formats.find(item => item.id === currentFormat);
         const profile = currentProfile();
         const input = (label, key, settings) => field(label, key, profile[key], settings);
@@ -586,8 +559,8 @@ function mount(host, config) {
                 </details>
                 ${sections.map(([heading, names]) => `<details><summary>${escapeHtml(heading)}</summary>${expenseGrid(names, 'expenses', profile, heading)}</details>`).join('')}
                 <details><summary>SAPRF, platform and payment fees you paid</summary>
-                    <p class="help">Pre-filled with the standard SAPRF (R50/paid shooter), Platform (R50/paid shooter) and PayFast (3% of entry fees) rates. Override any line that differs for this match — including R0 if the fee was waived.</p>
-                    ${deductionsGrid(profile)}
+                    <p class="help">Enter what you actually paid. The easiest entry is the <b>total from your bank or platform statement</b> in the Once-off column. Or break it down by day or per attendee if you prefer. Leave blank if the fee was waived. The live totals also show a <b>worst-case PayFast estimate</b> (SAPRF R50 + Platform R50 + ~3% card fee) for comparison — that stays separate from what you enter here.</p>
+                    ${expenseGrid(actualDeductions, 'deductions', profile, 'SAPRF, platform and payment fees')}
                 </details>
             </section>
             <section class="panel">
@@ -609,6 +582,20 @@ function mount(host, config) {
                 <h3>Anything else?</h3>
                 <div class="fields">${input('Notes about this match (optional)', 'observations', { type: 'textarea', wide: true })}</div>
             </section>
+            <details class="panel">
+                <summary><strong>The full cost picture (optional)</strong></summary>
+                <p class="help">Helps SAPRF compare volunteer-run matches and paid matches on the same footing. All optional — fill in what you know.</p>
+                <div class="fields">
+                    ${numeric('Volunteer hours put into this match', 'volunteerHours')}
+                    ${numeric('If you had to pay volunteers, R per hour you\u2019d use', 'volunteerRate')}
+                    ${numeric('Estimated value of donated items (R)', 'donatedValue')}
+                    ${numeric('Share of reusable equipment cost for this match (%)', 'reusableShare', { max: 100 })}
+                </div>
+                <p class="help">Reusable equipment share: if your steel + props cost R10 000 and you run 5 matches a year with them, each match carries ~20%. Rough estimate is fine.</p>
+                <div class="fields">
+                    ${input('What shooters got with their entry (lunch, water, swag, badges\u2026)', 'shooterReceived', { type: 'textarea', wide: true })}
+                </div>
+            </details>
             ${hasClub(profile, format) ? `<section class="panel">
                 <h3>How did club shooters pay?</h3>
                 ${percentSlider('Club payments collected outside PayFast (%)', 'directShare', profile.directShare)}
@@ -642,11 +629,15 @@ function mount(host, config) {
         if (!format) return;
         const profile = currentProfile();
         const attendance = attendanceFor(profile, format) || 0;
-        for (const [sectionLabel, names] of sections) {
+        const grids = [
+            ...sections.map(([label, names]) => ['expenses', label, names]),
+            ['deductions', 'SAPRF, platform and payment fees', actualDeductions],
+        ];
+        for (const [collection, sectionLabel, names] of grids) {
             let sectionTotal = 0;
             let sectionHasValue = false;
             for (const key of Object.keys(names)) {
-                const record = profile.expenses[key] || {};
+                const record = profile[collection][key] || {};
                 const parts = ['fixed', 'daily', 'unit'].map(p => record[p]);
                 const anyEntered = parts.some(v => v !== '' && v != null);
                 const fixed = number(record.fixed) ?? 0;
@@ -654,10 +645,10 @@ function mount(host, config) {
                 const unit = number(record.unit) ?? 0;
                 const rowTotal = fixed + daily * format.days + unit * attendance;
                 if (anyEntered) { sectionTotal += rowTotal; sectionHasValue = true; }
-                const cell = $('cost-total-expenses-' + key);
+                const cell = $('cost-total-' + collection + '-' + key);
                 if (cell) cell.textContent = anyEntered ? money(rowTotal) : '—';
             }
-            const footer = $('section-total-expenses-' + sectionSlug(sectionLabel));
+            const footer = $('section-total-' + collection + '-' + sectionSlug(sectionLabel));
             if (footer) footer.textContent = sectionHasValue ? money(sectionTotal) : '—';
         }
     }
@@ -722,6 +713,9 @@ function mount(host, config) {
         if (!respondent.name?.trim()) issues.push({ scope: 'respondent', message: 'Enter your full name.' });
         else if (!hasAtLeastTwoWords(respondent.name)) issues.push({ scope: 'respondent', message: 'Enter your full name — first name and surname.' });
         if (!respondent.organisation?.trim()) issues.push({ scope: 'respondent', message: 'Enter your club or organising group.' });
+        if (!['CF', 'PR22', 'both'].includes(respondent.disciplines)) {
+            issues.push({ scope: 'respondent', message: 'Pick your discipline — Centrefire (PRS), Rimfire (PR22), or both.' });
+        }
 
         if (selectedFormats().length === 0) {
             issues.push({ scope: 'respondent', message: 'Pick at least one match format you host.' });
@@ -795,11 +789,66 @@ function mount(host, config) {
             })],
             ['Cash balance', cols.map(f => {
                 const r = calculate(state.profiles[f.id][code], f);
-                return r ? money(r.reportedCashBalance) : '—';
+                const costsCompleteness = state.profiles[f.id][code].costsCompleteness || '';
+                const provisional = r && ['', 'incomplete'].includes(costsCompleteness);
+                return r ? money(r.reportedCashBalance) + (provisional ? ' (provisional)' : '') : '—';
             })],
+            ['Costs', cols.map(f => completenessLabel(state.profiles[f.id][code]))],
         ];
-        return `<div class="scroll"><table class="comparison"><thead><tr><th>Measure</th>${cols.map(f => `<th>${escapeHtml(f.label)}</th>`).join('')}</tr></thead>
+        const table = `<div class="scroll review-table-wrap"><table class="comparison"><thead><tr><th>Measure</th>${cols.map(f => `<th>${escapeHtml(f.label)}</th>`).join('')}</tr></thead>
             <tbody>${rows.map(([label, values]) => `<tr><th scope="row">${escapeHtml(label)}</th>${values.map(v => `<td>${escapeHtml(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+        return table + reviewCards(code, cols);
+    }
+
+    function completenessLabel(profile) {
+        if (profile.basis === 'na' || !profile.basis) return '—';
+        return ({
+            complete: 'Complete',
+            incomplete: 'Incomplete',
+            none: 'No costs (free venue / donated)',
+        })[profile.costsCompleteness] || 'Not answered';
+    }
+
+    // Mobile-first alternative to the review table. At ≤640px the table
+    // would horizontal-scroll because 3 formats × 4 columns don't fit in
+    // 360px; cards stack vertically and let MDs expand each format.
+    // For combined events, both main (provincial / national) and club
+    // paid counts + fees are shown separately so the MD can spot a typo.
+    function reviewCards(code, cols) {
+        return `<div class="review-cards">${cols.map(format => {
+            const profile = state.profiles[format.id][code];
+            const r = calculate(profile, format);
+            const status = profileStatus(profile, format);
+            const isCombined = profile.subtype === 'combined';
+            const items = [
+                ['Response', status],
+                ['Province', profile.province || '—'],
+            ];
+            if (r) {
+                items.push(['Attendance', r.attendance + ' (' + r.paid + ' paid, ' + r.free + ' free)']);
+                if (isCombined || (hasMain(profile, format) && number(profile.paidMain) !== null)) {
+                    const label = isProv(format) ? 'Provincial paid' : 'National paid';
+                    items.push([label, (count(profile.paidMain) ?? 0) + ' @ ' + money(number(profile.feeMain) ?? 0)]);
+                }
+                if (isCombined || (hasClub(profile, format) && number(profile.paidClub) !== null)) {
+                    items.push(['Club paid', (count(profile.paidClub) ?? 0) + ' @ ' + money(number(profile.feeClub) ?? 0)]);
+                }
+                items.push(['Entry fees', money(r.grossEntryRevenue)]);
+                items.push(['Cost to run', money(r.operatingCashCost)]);
+                const costsCompleteness = profile.costsCompleteness || '';
+                const provisional = ['', 'incomplete'].includes(costsCompleteness);
+                items.push(['Cash balance', money(r.reportedCashBalance) + (provisional ? ' (provisional)' : '')]);
+            }
+            items.push(['Costs', completenessLabel(profile)]);
+            return `<article class="review-card">
+                <header>
+                    <h4>${escapeHtml(format.label)}</h4>
+                    <span class="status">${escapeHtml(status)}</span>
+                </header>
+                <dl>${items.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join('')}</dl>
+                <button type="button" class="link" data-nav="${format.id}" data-code="${code}">Open ${escapeHtml(format.label)}</button>
+            </article>`;
+        }).join('')}</div>`;
     }
 
     // ── Dispatchers ─────────────────────────────────────────────────────
@@ -861,6 +910,12 @@ function mount(host, config) {
             const picked = selectedFormats();
             if (!picked.some(f => f.id === currentFormat) && currentFormat !== 'review') {
                 currentFormat = picked[0]?.id || 'review';
+            }
+            // Auto-navigate to the newly-ticked format when the MD picks
+            // their first format from the review screen — otherwise they'd
+            // tick a box and nothing visibly happens.
+            if (control.checked && currentFormat === 'review' && picked.length) {
+                currentFormat = value;
             }
             renderPage();
             return;

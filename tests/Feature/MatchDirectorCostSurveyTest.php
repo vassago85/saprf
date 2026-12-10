@@ -47,6 +47,8 @@ function mdCostValidPayload(array $respondentOverrides = [], array $provincialPr
         'expenses' => [], 'deductions' => [],
         'directShare' => '0',
         'costsCompleteness' => '',
+        'volunteerHours' => '', 'volunteerRate' => '',
+        'donatedValue' => '', 'shooterReceived' => '', 'reusableShare' => '',
     ];
 
     $provincial = array_merge($blankProfile, [
@@ -432,6 +434,50 @@ it('sums capital props/gongs and other capex into cashBalanceAfterCapex', functi
     // reported balance before capex = 4000 - 750 = 3250; after capex = 3250 - 7500 = -4250.
     expect((float) $data['reported']['reportedCashBalance'])->toBe(3250.0);
     expect((float) $data['reported']['cashBalanceAfterCapex'])->toBe(-4250.0);
+});
+
+it('surfaces the optional full-cost-picture fields in the stored results', function () {
+    $payload = mdCostValidPayload(
+        ['formats' => ['provincial_club']],
+        provincialProfile: [
+            'volunteerHours' => '24',
+            'volunteerRate' => '150',
+            'donatedValue' => '3500',
+            'reusableShare' => '18',
+            'shooterReceived' => 'Lunch, water, SAPRF branded cap.',
+        ],
+    );
+
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => $payload,
+        'submission_uuid' => Str::uuid()->toString(),
+    ]);
+    $response->assertOk();
+
+    $row = MatchDirectorCostSurveyResponse::query()->firstOrFail();
+    $picture = $row->results['profiles']['provincial_club']['disciplines']['CF']['fullCostPicture'];
+    expect((float) $picture['volunteerHours'])->toBe(24.0);
+    expect((float) $picture['volunteerRate'])->toBe(150.0);
+    expect((float) $picture['volunteerCost'])->toBe(3600.0);
+    expect((float) $picture['donatedValue'])->toBe(3500.0);
+    expect((float) $picture['reusableSharePct'])->toBe(18.0);
+    expect($picture['shooterReceived'])->toBe('Lunch, water, SAPRF branded cap.');
+});
+
+it('blocks submit when discipline and formats are left empty (no accidental defaults)', function () {
+    $payload = mdCostValidPayload(
+        ['disciplines' => '', 'formats' => []],
+    );
+
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => $payload,
+        'submission_uuid' => Str::uuid()->toString(),
+    ]);
+
+    $response->assertUnprocessable();
+    expect($response->json('issues'))
+        ->toContain('Pick your discipline — Centrefire (PRS), Rimfire (PR22), or both.')
+        ->toContain('Pick at least one match format you host.');
 });
 
 it('blocks submit when an answered format has no costs completeness answer', function () {

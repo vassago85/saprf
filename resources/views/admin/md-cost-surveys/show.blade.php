@@ -232,6 +232,32 @@
                                 <h3 class="text-sm font-semibold uppercase tracking-wider text-stone-500 mt-4 mb-2">Notes</h3>
                                 <p class="text-sm text-stone-700 whitespace-pre-wrap">{{ $data['notes'] }}</p>
                             @endif
+
+                            @php $picture = $data['fullCostPicture'] ?? []; @endphp
+                            @if(is_array($picture) && array_filter($picture, fn($v) => $v !== null && $v !== ''))
+                                <h3 class="text-sm font-semibold uppercase tracking-wider text-stone-500 mt-4 mb-2">Full cost picture (optional, MD-reported)</h3>
+                                <dl class="text-sm divide-y divide-stone-200">
+                                    @php
+                                        $pictureRows = array_filter([
+                                            'Volunteer hours' => $picture['volunteerHours'] !== null ? number_format($picture['volunteerHours'], 1) : null,
+                                            'R per hour if paid' => $picture['volunteerRate'] !== null ? $money($picture['volunteerRate']) : null,
+                                            'Implied volunteer cost' => $picture['volunteerCost'] !== null ? $money($picture['volunteerCost']) : null,
+                                            'Donated items' => $picture['donatedValue'] !== null ? $money($picture['donatedValue']) : null,
+                                            'Reusable equipment share' => $picture['reusableSharePct'] !== null ? number_format($picture['reusableSharePct'], 1).'%' : null,
+                                        ], fn($v) => $v !== null);
+                                    @endphp
+                                    @foreach($pictureRows as $label => $value)
+                                        <div class="py-1.5 grid grid-cols-2 gap-2">
+                                            <dt class="text-stone-500">{{ $label }}</dt>
+                                            <dd class="text-stone-900 font-mono text-right">{{ $value }}</dd>
+                                        </div>
+                                    @endforeach
+                                </dl>
+                                @if(!empty($picture['shooterReceived']))
+                                    <p class="text-sm text-stone-500 mt-2">What shooters got with entry:</p>
+                                    <p class="text-sm text-stone-700 whitespace-pre-wrap">{{ $picture['shooterReceived'] }}</p>
+                                @endif
+                            @endif
                         </div>
                     </div>
                 @endif
