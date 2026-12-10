@@ -57,6 +57,7 @@ final class MatchDirectorCostCalculator
         ],
         'Equipment and other' => [
             'targets' => 'Targets / consumables',
+            'match_books' => 'Match books (printed stage briefings)',
             'props_gongs_maintenance' => 'Props / gongs maintenance (paint, repair, replace)',
             'equipment' => 'Other equipment hire / maintenance',
             'prizes' => 'Trophies / prizes',
