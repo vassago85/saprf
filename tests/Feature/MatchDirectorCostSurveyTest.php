@@ -145,6 +145,46 @@ it('names the offending cost line when an expense value is negative', function (
     expect(implode(' ', $response->json('issues')))->toContain('Range hire');
 });
 
+it('submits even when per-format counts and cost rows are blank', function () {
+    // Blank cost rows and missing per-format counts used to block submission
+    // with "Fix the 9 issues listed" — MDs gave up. The new rule: only true
+    // blockers (missing name/org/format, negatives, bad percentages) stop
+    // the submit; everything else goes through as a warning on the row.
+    $uuid = Str::uuid()->toString();
+    $payload = mdCostValidPayload(provincialProfile: [
+        'paidMain' => '',
+        'feeMain' => '',
+        'free' => '',
+        'expenses' => [
+            'range' => ['fixed' => ''],
+        ],
+    ]);
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => $payload,
+        'submission_uuid' => $uuid,
+    ]);
+
+    $response->assertOk();
+    expect($response->json('ok'))->toBeTrue();
+
+    $row = MatchDirectorCostSurveyResponse::query()->where('submission_uuid', $uuid)->firstOrFail();
+    expect($row->status)->toBe('submitted');
+    // Blank-count warnings end up on the row so SAPRF can see what
+    // wasn't filled in without recomputing from answers.
+    $issues = implode(' ', $row->issues ?? []);
+    expect($issues)->toContain('Enter paid provincial entries');
+});
+
+it('still blocks submission when a true blocker is present (negative number)', function () {
+    $payload = mdCostValidPayload(provincialProfile: ['cashSponsor' => '-100']);
+    $response = $this->postJson('/surveys/match-director-costs', [
+        'payload' => $payload,
+        'submission_uuid' => Str::uuid()->toString(),
+    ]);
+    $response->assertStatus(422);
+    expect(implode(' ', $response->json('issues')))->toContain('non-negative');
+});
+
 it('rejects directShare > 100', function () {
     $payload = mdCostValidPayload(provincialProfile: [
         'subtype' => 'combined',
@@ -605,7 +645,11 @@ it('blocks submit when discipline and formats are left empty (no accidental defa
         ->toContain('Pick at least one match format you host.');
 });
 
-it('blocks submit when an answered format has no costs completeness answer', function () {
+it('submits but warns when an answered format has no costs completeness answer', function () {
+    // Missing costsCompleteness used to be a hard block. After the "don't
+    // make submission a chore" change it's a warning — stored on the row
+    // so SAPRF sees it, but the MD isn't locked out of submitting.
+    $uuid = Str::uuid()->toString();
     $payload = mdCostValidPayload(
         ['formats' => ['provincial_club']],
         provincialProfile: ['paidMain' => '30', 'feeMain' => '800', 'costsCompleteness' => ''],
@@ -613,12 +657,16 @@ it('blocks submit when an answered format has no costs completeness answer', fun
 
     $response = $this->postJson('/surveys/match-director-costs', [
         'payload' => $payload,
-        'submission_uuid' => Str::uuid()->toString(),
+        'submission_uuid' => $uuid,
     ]);
 
-    $response->assertUnprocessable();
-    expect($response->json('issues'))->toContain(
-        'Provincial / Club · CF — Say whether your costs are complete, some are missing, or there were none for this match.'
+    $response->assertOk();
+    expect($response->json('ok'))->toBeTrue();
+
+    $row = MatchDirectorCostSurveyResponse::query()->where('submission_uuid', $uuid)->firstOrFail();
+    expect($row->status)->toBe('submitted');
+    expect(implode(' ', $row->issues ?? []))->toContain(
+        'Say whether your costs are complete, some are missing, or there were none for this match.'
     );
 });
 

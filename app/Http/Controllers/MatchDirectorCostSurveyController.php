@@ -203,14 +203,22 @@ class MatchDirectorCostSurveyController extends Controller
             return $json;
         }
 
-        $issues = $this->calculator->validate($payload);
-        if ($issues !== []) {
+        // Submit was being a chore — the review tab told MDs to "fix
+        // the 9 issues" when 8 of those were just blank cost rows.
+        // Only *real* blockers (missing name/org/format, negative
+        // numbers, > 100% percentages, directShare out of range) stop
+        // the submit. Everything else is captured as a warning on the
+        // stored response and surfaced in the admin view.
+        $allIssues = $this->calculator->validate($payload);
+        $blockers = MatchDirectorCostCalculator::filterBlockers($allIssues);
+        if ($blockers !== []) {
             return response()->json([
                 'ok' => false,
                 'reason' => 'invalid',
-                'issues' => $issues,
+                'issues' => $blockers,
             ], 422);
         }
+        $warnings = array_values(array_diff($allIssues, $blockers));
 
         $respondent = $payload['respondent'];
         $name = trim((string) $respondent['name']);
@@ -240,7 +248,7 @@ class MatchDirectorCostSurveyController extends Controller
 
         $results = $this->calculator->calculateAll($payload);
 
-        $response = DB::transaction(function () use ($hash, $submissionUuid, $payload, $results, $name, $organisation, $disciplines, $request) {
+        $response = DB::transaction(function () use ($hash, $submissionUuid, $payload, $results, $warnings, $name, $organisation, $disciplines, $request) {
             $row = MatchDirectorCostSurveyResponse::query()
                 ->where('draft_token_hash', $hash)
                 ->lockForUpdate()
@@ -258,7 +266,10 @@ class MatchDirectorCostSurveyController extends Controller
             $row->status = 'submitted';
             $row->answers = $payload;
             $row->results = $results;
-            $row->issues = [];
+            // Warnings (blank cost rows, missing per-format counts) are
+            // kept on the submitted row so SAPRF can see what wasn't
+            // filled in without having to compute it from the answers.
+            $row->issues = $warnings;
             $row->submitted_at = Carbon::now();
             $row->ip_hash = hash('sha256', (string) $request->ip());
             $row->user_agent = Str::limit((string) $request->userAgent(), 255, '');

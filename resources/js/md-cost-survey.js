@@ -782,6 +782,25 @@ function mount(host, config) {
         return selectedFormats().flatMap(format => activeDisciplines().map(code => ({ format, code, profile: state.profiles[format.id][code] })));
     }
 
+    // Issue messages that actually prevent submission. Mirrors the
+    // server's MatchDirectorCostCalculator::BLOCKER_PATTERNS — keep
+    // in sync. Blank cost lines / missing counts are warnings, not
+    // blockers.
+    const blockerPatterns = [
+        'Enter your full name',
+        'Enter your club or organising group',
+        'Pick your discipline',
+        'Pick at least one match format',
+        'must be a non-negative number',
+        'percentage cost line must be 100% or less',
+        'Enter a direct club payment share from 0 to 100',
+    ];
+
+    function isBlockerIssue(issue) {
+        const message = typeof issue === 'string' ? issue : (issue && issue.message) || '';
+        return blockerPatterns.some(pattern => message.includes(pattern));
+    }
+
     function responseIssues() {
         const issues = [];
         const respondent = state.respondent;
@@ -810,6 +829,11 @@ function mount(host, config) {
 
     function renderReview() {
         const issues = responseIssues();
+        // Split issues into blockers (actually prevent submit) vs
+        // warnings (missing numbers, blank cost rows). The Submit
+        // button stays enabled unless there's a blocker.
+        const blockerIssues = issues.filter(isBlockerIssue);
+        const warningIssues = issues.filter(issue => !isBlockerIssue(issue));
         const pending = allProfiles()
             .map(({ format, code, profile }) => ({ format, code, messages: validation(profile, format) }))
             .filter(item => item.messages.length);
@@ -818,13 +842,18 @@ function mount(host, config) {
         const provisional = allProfiles()
             .filter(({ profile }) => ['actual', 'estimated'].includes(profile.basis)
                 && profile.costsCompleteness === 'incomplete');
-        const respondentIssues = issues.filter(issue => issue.scope === 'respondent' || issue.scope === 'overall');
+        const respondentBlockers = blockerIssues.filter(issue => issue.scope === 'respondent' || issue.scope === 'overall');
+        const warningCount = warningIssues.length;
 
         $('workspace').innerHTML = `
             <section class="panel">
                 <h2 id="profile-title" tabindex="-1">Review &amp; submit</h2>
                 <p class="help">Review the sections below. When you're ready, hit Submit — your answers will be saved to SAPRF.</p>
-                ${respondentIssues.length ? `<div class="notice error">${respondentIssues.map(issue => `<div>${escapeHtml(issue.message)}</div>`).join('')}</div>` : ''}
+                ${respondentBlockers.length ? `<div class="notice error">${respondentBlockers.map(issue => `<div>${escapeHtml(issue.message)}</div>`).join('')}</div>` : ''}
+                ${warningCount && !respondentBlockers.length ? `<div class="notice warning">
+                    <strong>${warningCount} thing${warningCount === 1 ? '' : 's'} look${warningCount === 1 ? 's' : ''} incomplete</strong> —
+                    you can still submit, or go back and fill them in. SAPRF will see which parts were left blank.
+                </div>` : ''}
                 ${notStarted.length ? `<div class="notice">You can submit now and come back later. These formats aren't started yet and will be skipped:
                     <ul>${notStarted.map(({ format, code }) => `<li>${escapeHtml(format.label)}${activeDisciplines().length > 1 ? ' · ' + escapeHtml(code) : ''}</li>`).join('')}</ul>
                 </div>` : ''}
@@ -1078,9 +1107,13 @@ function mount(host, config) {
 
     async function submitSurvey() {
         if (submitInFlight) return;
-        const issues = responseIssues();
-        if (issues.length > 0) {
-            feedback('Fix the ' + issues.length + ' issue' + (issues.length === 1 ? '' : 's') + ' listed and try again.', true);
+        // Only true blockers (missing name/org/format, negatives, bad
+        // percentages) stop the submit. Blank cost rows and missing
+        // counts go through as warnings — the server records them on
+        // the row so SAPRF can see what wasn't filled in.
+        const blockers = responseIssues().filter(isBlockerIssue);
+        if (blockers.length > 0) {
+            feedback('Fix the ' + blockers.length + ' thing' + (blockers.length === 1 ? '' : 's') + ' listed and try again.', true);
             renderReview();
             return;
         }

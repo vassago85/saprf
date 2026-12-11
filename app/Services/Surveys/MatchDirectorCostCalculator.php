@@ -171,6 +171,67 @@ final class MatchDirectorCostCalculator
      * @param  array<string, mixed>  $payload
      * @return list<string>
      */
+    /**
+     * Issue substrings that actually prevent the response from being
+     * stored or interpreted. Everything else is a soft warning that
+     * the MD can submit past — a blank cost row is just missing data,
+     * a negative number is bad data.
+     *
+     * Keep this list narrow. If in doubt, make it a warning.
+     */
+    private const BLOCKER_PATTERNS = [
+        'Enter your full name',
+        'Enter your club or organising group',
+        'Pick your discipline',
+        'Pick at least one match format',
+        'must be a non-negative number',
+        'percentage cost line must be 100% or less',
+        'Enter a direct club payment share from 0 to 100',
+    ];
+
+    /**
+     * Only the issues that must be fixed before submit.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return list<string>
+     */
+    public function blockers(array $payload): array
+    {
+        return self::filterBlockers($this->validate($payload));
+    }
+
+    /**
+     * Issues that are OK to submit with — admin sees them as "things
+     * to check" on the stored response.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return list<string>
+     */
+    public function warnings(array $payload): array
+    {
+        $all = $this->validate($payload);
+        $blockers = self::filterBlockers($all);
+
+        return array_values(array_diff($all, $blockers));
+    }
+
+    /**
+     * @param  list<string>  $issues
+     * @return list<string>
+     */
+    public static function filterBlockers(array $issues): array
+    {
+        return array_values(array_filter($issues, function ($issue) {
+            foreach (self::BLOCKER_PATTERNS as $pattern) {
+                if (str_contains($issue, $pattern)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }));
+    }
+
     public function validate(array $payload): array
     {
         $issues = [];
