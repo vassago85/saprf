@@ -27,6 +27,7 @@ use App\Http\Controllers\Exco\ExcoActionController;
 use App\Http\Controllers\Exco\ExcoAgendaItemController;
 use App\Http\Controllers\Exco\ExcoMeetingController;
 use App\Http\Controllers\Exco\ExcoMemberController;
+use App\Http\Controllers\Exco\MatchPublishRequestController;
 use App\Http\Controllers\Exco\ExcoMinuteAmendmentController;
 use App\Http\Controllers\FamilyController;
 use App\Http\Controllers\FaqController;
@@ -560,6 +561,15 @@ Route::middleware(['auth', 'verified', 'profile.complete'])->group(function (): 
         Route::post('/actions/{action}/status', [ExcoActionController::class, 'setStatus'])->name('actions.set-status');
         Route::delete('/actions/{action}', [ExcoActionController::class, 'destroy'])->name('actions.destroy');
 
+        // Match publish approval queue. MDs raise a publish request
+        // from their match workspace; ExCo clears or declines it here.
+        Route::get('/match-publish-requests', [MatchPublishRequestController::class, 'index'])
+            ->name('match-publish-requests.index');
+        Route::post('/match-publish-requests/{match}/approve', [MatchPublishRequestController::class, 'approve'])
+            ->name('match-publish-requests.approve');
+        Route::post('/match-publish-requests/{match}/reject', [MatchPublishRequestController::class, 'reject'])
+            ->name('match-publish-requests.reject');
+
         // Decision Register (ExCo writes / publishes).
         Route::get('/decisions', [ExcoDecisionController::class, 'index'])->name('decisions.index');
         Route::get('/decisions/create', [ExcoDecisionController::class, 'create'])->name('decisions.create');
@@ -780,6 +790,8 @@ Route::middleware(['auth', 'verified', 'profile.complete'])->group(function (): 
             // the same `update` ability the old select relied on.
             Route::post('/publish-draft', [MatchWorkspaceController::class, 'publishDraft'])
                 ->name('matches.publish-draft');
+            Route::post('/withdraw-publish-request', [MatchWorkspaceController::class, 'withdrawPublishRequest'])
+                ->name('matches.withdraw-publish-request');
             Route::post('/close-entries', [MatchWorkspaceController::class, 'closeEntries'])
                 ->name('matches.close-entries');
             Route::post('/mark-completed', [MatchWorkspaceController::class, 'markCompleted'])

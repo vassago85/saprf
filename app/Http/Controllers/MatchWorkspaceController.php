@@ -3,11 +3,13 @@
 namespace App\Http\Controllers;
 
 use App\Enums\AnnouncementCategory;
+use App\Enums\MatchPublishStatus;
 use App\Jobs\NotifyScoresFinalizedJob;
 use App\Models\Announcement;
 use App\Models\AuditLog;
 use App\Models\MatchEvent;
 use App\Models\MatchRegistration;
+use App\Notifications\MatchPublishRequestedNotification;
 use App\Models\Payout;
 use App\Models\Province;
 use App\Models\Score;
@@ -25,6 +27,7 @@ use App\Services\MatchFinanceService;
 use App\Services\MatchSurveyService;
 use App\Services\MatchWhatsappInviteMailer;
 use App\Services\PaymentInquiryService;
+use App\Navigation\SidebarMenu;
 use App\Services\RegistrationPricingService;
 use App\Services\SettingsService;
 use App\Services\StandingsCalculationService;
@@ -33,6 +36,7 @@ use App\Support\ScoreFormat;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Str;
 use Illuminate\View\View;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -1165,17 +1169,79 @@ class MatchWorkspaceController extends Controller
 
     public function publishDraft(Request $request, MatchEvent $match): RedirectResponse
     {
-        $this->authorize('update', $match);
+        // "Open entries" has two meanings on this route:
+        //
+        //   1. Draft → open requires ExCo approval. We record a publish
+        //      request; the status stays `draft` until ExCo acts.
+        //   2. Closed / cancelled / completed → open is a re-open. Those
+        //      matches have already been through approval once, so the
+        //      MD can flip them directly. This mirrors the existing More
+        //      menu behaviour pre-approval-gate and keeps mid-season
+        //      corrections (e.g. extending registration by a day) working.
+        if ($match->status === 'draft') {
+            $this->authorize('submitPublishRequest', $match);
 
-        if (! $match->hasRequiredSetup()) {
-            return redirect()->route('matches.settings', $match)
-                ->with('error', 'Add a match director and entry fee before publishing.');
+            if (! $match->hasRequiredSetup()) {
+                return redirect()->route('matches.settings', $match)
+                    ->with('error', 'Add a match director and entry fee before requesting publication.');
+            }
+
+            if ($match->publish_status === MatchPublishStatus::Pending) {
+                return redirect()->route('matches.overview', $match)
+                    ->with('info', 'A publish request for this match is already with ExCo.');
+            }
+
+            $match->fill([
+                'publish_status' => MatchPublishStatus::Pending,
+                'publish_requested_by' => $request->user()->id,
+                'publish_requested_at' => now(),
+                'publish_decided_by' => null,
+                'publish_decided_at' => null,
+                'publish_rejection_reason' => null,
+            ])->save();
+
+            $approvers = $this->settings->matchPublishApprovers();
+            if ($approvers->isNotEmpty()) {
+                Notification::send(
+                    $approvers,
+                    new MatchPublishRequestedNotification($match, $request->user()),
+                );
+            }
+
+            SidebarMenu::clearBadge('match_publish_requests');
+
+            return redirect()->route('matches.overview', $match)
+                ->with('success', 'Publish request sent. ExCo will review and let you know.');
         }
 
-        $this->transitionStatus($match, 'open', 'Match published and entries are open.');
+        $this->authorize('update', $match);
+
+        $this->transitionStatus($match, 'open', 'Entries re-opened.');
 
         return redirect()->route('matches.overview', $match)
-            ->with('success', 'Match published and entries are open.');
+            ->with('success', 'Entries re-opened.');
+    }
+
+    public function withdrawPublishRequest(Request $request, MatchEvent $match): RedirectResponse
+    {
+        $this->authorize('submitPublishRequest', $match);
+
+        if ($match->publish_status !== MatchPublishStatus::Pending) {
+            return redirect()->route('matches.overview', $match)
+                ->with('info', 'There is no publish request to withdraw.');
+        }
+
+        $match->fill([
+            'publish_status' => MatchPublishStatus::NotSubmitted,
+            'publish_requested_by' => null,
+            'publish_requested_at' => null,
+            'publish_rejection_reason' => null,
+        ])->save();
+
+        SidebarMenu::clearBadge('match_publish_requests');
+
+        return redirect()->route('matches.overview', $match)
+            ->with('success', 'Publish request withdrawn.');
     }
 
     public function closeEntries(Request $request, MatchEvent $match): RedirectResponse

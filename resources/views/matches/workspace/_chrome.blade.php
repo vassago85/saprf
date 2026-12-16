@@ -1,9 +1,12 @@
 @php
+    use App\Enums\MatchPublishStatus;
     use App\Enums\MatchStage;
 
     $user = auth()->user();
     $canChangeDirector = $user?->can('changeDirector', $match) ?? false;
     $canUpdate = $user?->can('update', $match) ?? false;
+    $isPendingPublish = $match->publish_status === MatchPublishStatus::Pending;
+    $wasPublishRejected = $match->status === 'draft' && $match->publish_status === MatchPublishStatus::Rejected;
     $directorDisplay = $match->match_director ?: $match->creator?->name;
     $disciplineLabel = $match->match_type ?: ($match->series ?: '—');
     $levelLabel = \Illuminate\Support\Str::title($match->series_level ?? '');
@@ -102,14 +105,21 @@
                              or finished without that select. The current
                              status is left off the list. --}}
                         <div class="my-1 border-t border-stone-100"></div>
-                        @if($match->status !== 'open')
+                        @if($match->status !== 'open' && ! $isPendingPublish)
+                            @php
+                                $publishIsRequest = $match->status === 'draft';
+                                $publishLabel = $publishIsRequest ? 'Request to publish' : 'Open entries';
+                                $publishConfirm = $publishIsRequest
+                                    ? 'Send this match to ExCo for publication approval?'
+                                    : 'Open this match for entries?';
+                            @endphp
                             <form method="POST" action="{{ route('matches.publish-draft', $match) }}"
-                                  onsubmit="return confirm('Open this match for entries?');">
+                                  onsubmit="return confirm({{ json_encode($publishConfirm) }});">
                                 @csrf
                                 <button type="submit"
                                         class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-stone-700 hover:bg-stone-50">
                                     <flux:icon.megaphone class="size-4 text-stone-400" />
-                                    Open entries
+                                    {{ $publishLabel }}
                                 </button>
                             </form>
                         @endif
@@ -191,6 +201,47 @@
             @endforeach
         </div>
     </div>
+
+    {{-- Publish-approval banner. Only shown while the request is open or
+         has just been declined — once the match is Open/Closed/etc the
+         approval has already landed and we don't belabour the history. --}}
+    @if($isPendingPublish)
+        <div class="rounded-xl border border-amber-200 bg-amber-50 px-5 py-3">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="min-w-0 flex-1">
+                    <p class="text-sm font-semibold text-amber-900">Awaiting ExCo approval</p>
+                    <p class="mt-0.5 text-xs text-amber-800">
+                        @php
+                            $requester = $match->publishRequester?->name ?? $match->creator?->name;
+                            $requestedAt = optional($match->publish_requested_at)->format('j M Y, H:i');
+                        @endphp
+                        Submitted
+                        @if($requestedAt) on {{ $requestedAt }} @endif
+                        @if($requester) by {{ $requester }} @endif.
+                        Entries stay closed until an ExCo member clears it. You will be emailed with the decision.
+                    </p>
+                </div>
+                @if($canUpdate)
+                    <form method="POST" action="{{ route('matches.withdraw-publish-request', $match) }}"
+                          onsubmit="return confirm('Withdraw this publish request? You can resubmit later.');">
+                        @csrf
+                        <button type="submit"
+                                class="inline-flex items-center rounded-md border border-amber-300 bg-white px-3 py-1.5 text-sm font-semibold text-amber-800 shadow-sm hover:bg-amber-100">
+                            Withdraw request
+                        </button>
+                    </form>
+                @endif
+            </div>
+        </div>
+    @elseif($wasPublishRejected && $match->publish_rejection_reason)
+        <div class="rounded-xl border border-red-200 bg-red-50 px-5 py-3">
+            <p class="text-sm font-semibold text-red-900">ExCo declined this publish request</p>
+            <p class="mt-1 text-sm text-red-800"><strong>Reason:</strong> {{ $match->publish_rejection_reason }}</p>
+            <p class="mt-1 text-xs text-red-700">
+                Address the reason above, then click <strong>Resubmit for publication</strong> below to send it back to ExCo.
+            </p>
+        </div>
+    @endif
 
     {{-- Next-action banner --}}
     @if($next = $stageContext['next'])

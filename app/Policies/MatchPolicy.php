@@ -48,6 +48,28 @@ class MatchPolicy
         return $user->hasAnyRole(['developer', 'exco', 'chair']);
     }
 
+    /**
+     * Request (or withdraw) ExCo publication approval. Anyone who can
+     * edit the match can also submit the publication request — if the
+     * MD / admin / owner can touch the match at all, they're the right
+     * person to ask ExCo for the green light.
+     */
+    public function submitPublishRequest(User $user, MatchEvent $match): bool
+    {
+        return $this->update($user, $match);
+    }
+
+    /**
+     * Approve or reject a pending publish request. ExCo only; developer
+     * drops in via Gate::before for sysadmin cover. Owner / admin /
+     * chair-by-position are *not* granted here on purpose — the user
+     * asked for the ExCo role as the one source of approval authority.
+     */
+    public function decidePublishRequest(User $user, MatchEvent $match): bool
+    {
+        return $user->hasRole('exco');
+    }
+
     public function restore(User $user, MatchEvent $match): bool
     {
         return false;

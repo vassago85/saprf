@@ -6,6 +6,8 @@ use App\Http\Controllers\ApprovalController;
 use App\Models\AnnouncementRecipient;
 use App\Models\ContactMessage;
 use App\Models\CreditRefundRequest;
+use App\Enums\MatchPublishStatus;
+use App\Models\MatchEvent;
 use App\Models\MatchRegistration;
 use App\Models\Membership;
 use App\Models\Payout;
@@ -56,6 +58,7 @@ final class SidebarMenu
         'pending_md_payouts',
         'pending_credit_refunds',
         'score_imports_pending',
+        'match_publish_requests',
     ];
 
     /**
@@ -423,6 +426,16 @@ final class SidebarMenu
                         'contexts' => [self::CONTEXT_ADMIN],
                         'roles' => ['developer', 'exco', 'chair'],
                         'current_route_is' => ['exco.decisions.*'],
+                    ],
+                    [
+                        'id' => 'exco-match-publish-requests',
+                        'label' => 'Publish requests',
+                        'route' => 'exco.match-publish-requests.index',
+                        'icon' => 'megaphone',
+                        'contexts' => [self::CONTEXT_ADMIN],
+                        'roles' => ['developer', 'exco', 'chair'],
+                        'current_route_is' => ['exco.match-publish-requests.*'],
+                        'badge' => 'match_publish_requests',
                     ],
                     [
                         'id' => 'exco-disciplinary',
@@ -1141,6 +1154,9 @@ final class SidebarMenu
             // fact — mirrors the OwnerDashboardPresenter attention logic.
             'score_imports_pending' => (int) \DB::table('score_imports')
                 ->whereIn('import_status', ['pending', 'queued'])
+                ->count(),
+            'match_publish_requests' => (int) MatchEvent::query()
+                ->where('publish_status', MatchPublishStatus::Pending->value)
                 ->count(),
             // Only count unpaid registrations for matches that are still live —
             // past / completed / cancelled matches shouldn't keep nagging the

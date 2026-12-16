@@ -120,6 +120,22 @@ class SiteSettingsController extends Controller
             // + the admin inbox to notify on each new submission.
             'md_cost_survey_close_date' => ['nullable', 'string', 'max:32'],
             'md_cost_survey_notification_email' => ['nullable', 'email', 'max:255'],
+            // Match publish approvers — accepted as an array of user ids,
+            // each of which must belong to a user who currently holds the
+            // `exco` role. Everyone else is rejected so the saved list
+            // never promises notifications to accounts that cannot
+            // approve. An empty list is allowed; that silences the
+            // notification channel until an admin opts someone in.
+            'match_publish_notify_user_ids' => ['nullable', 'array'],
+            'match_publish_notify_user_ids.*' => [
+                'integer',
+                function (string $attribute, mixed $value, \Closure $fail): void {
+                    $user = User::query()->find((int) $value);
+                    if (! $user || ! $user->hasRole('exco')) {
+                        $fail('Only users with the ExCo role can approve match publish requests.');
+                    }
+                },
+            ],
         ]);
 
         $oldValues = $this->settingsService->all();
@@ -236,6 +252,13 @@ class SiteSettingsController extends Controller
         // on each new submission.
         $this->settingsService->set('md_cost_survey_close_date', trim((string) ($validated['md_cost_survey_close_date'] ?? '')), 'ISO date/datetime when the public MD cost survey link closes. Blank = never closes.');
         $this->settingsService->set('md_cost_survey_notification_email', trim((string) ($validated['md_cost_survey_notification_email'] ?? '')), 'Admin inbox that receives a notification on each MD cost survey submission. Blank = no notifications sent.');
+
+        $approverIds = array_values(array_map('intval', (array) ($validated['match_publish_notify_user_ids'] ?? [])));
+        $this->settingsService->set(
+            SettingsService::MATCH_PUBLISH_NOTIFY_USER_IDS,
+            json_encode($approverIds),
+            'User ids (JSON array) of ExCo members notified when an MD requests ExCo approval to publish a match.',
+        );
         $this->settingsService->set('notifications_enabled', $validated['notifications_enabled'], 'Send outgoing email notifications (1=yes, 0=paused). Auth OTP + password reset always send regardless.');
 
         // Invoice document customisation. Blank values are persisted as

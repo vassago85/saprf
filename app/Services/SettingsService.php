@@ -32,6 +32,16 @@ class SettingsService
      */
     public const SHOW_NON_MEMBERS_ON_PODIUM = 'show_non_members_on_podium';
 
+    /**
+     * User ids (as a JSON array) that should be emailed whenever an MD
+     * requests ExCo approval to publish a match. Owner curates this
+     * list from Site Settings; the picker is scoped to users who
+     * currently hold the `exco` role, and the recipient resolver below
+     * re-checks the role on every send so a user demoted after the
+     * setting was saved silently drops out.
+     */
+    public const MATCH_PUBLISH_NOTIFY_USER_IDS = 'match_publish_notify_user_ids';
+
     public function get(string $key, mixed $default = null): mixed
     {
         $settings = $this->all();
@@ -111,6 +121,39 @@ class SettingsService
     public function replyToEmail(): ?string
     {
         return $this->secretaryEmail();
+    }
+
+    /**
+     * Configured list of ExCo users who get notified when an MD
+     * requests to publish a match. Rows are re-filtered against the
+     * current `exco` role on every call — removing a user from the
+     * ExCo role immediately drops them off the notification list.
+     *
+     * @return \Illuminate\Support\Collection<int, \App\Models\User>
+     */
+    public function matchPublishApprovers(): \Illuminate\Support\Collection
+    {
+        $raw = $this->get(self::MATCH_PUBLISH_NOTIFY_USER_IDS, null);
+
+        if (is_string($raw)) {
+            $decoded = json_decode($raw, true);
+            $ids = is_array($decoded) ? $decoded : [];
+        } elseif (is_array($raw)) {
+            $ids = $raw;
+        } else {
+            $ids = [];
+        }
+
+        $ids = array_values(array_filter(array_map('intval', $ids)));
+
+        if ($ids === []) {
+            return collect();
+        }
+
+        return \App\Models\User::query()
+            ->whereIn('id', $ids)
+            ->role('exco')
+            ->get();
     }
 
     private function normalizedEmail(string $key): ?string

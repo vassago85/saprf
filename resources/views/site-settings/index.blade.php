@@ -654,6 +654,63 @@
                     <p><strong class="text-stone-900">Covered forms:</strong> <code>/contact</code>, <code>/register</code>, <code>/login</code>, <code>/forgot-password</code>. Each will show the Turnstile widget as soon as both keys are saved and the switch above is on.</p>
                 </div>
 
+                {{-- Match publish approvers. Multi-select of users with
+                     the ExCo role. Only these users receive the email when
+                     an MD asks for permission to publish a match; anyone
+                     dropped from the ExCo role later is automatically
+                     ignored on the next send. --}}
+                @php
+                    $approverCandidates = \App\Models\User::role('exco')
+                        ->orderBy('name')
+                        ->get(['id', 'name', 'email']);
+                    $currentApproverRaw = $settings['match_publish_notify_user_ids'] ?? '[]';
+                    if (is_string($currentApproverRaw)) {
+                        $currentApprovers = json_decode($currentApproverRaw, true);
+                        if (! is_array($currentApprovers)) {
+                            $currentApprovers = [];
+                        }
+                    } elseif (is_array($currentApproverRaw)) {
+                        $currentApprovers = $currentApproverRaw;
+                    } else {
+                        $currentApprovers = [];
+                    }
+                    $currentApprovers = array_map('intval', $currentApprovers);
+                @endphp
+                <div class="rounded-lg border border-stone-200 bg-stone-50 p-4 space-y-3">
+                    <div>
+                        <h3 class="text-sm font-semibold text-stone-800">Match publish approvers</h3>
+                        <p class="mt-1 text-xs text-stone-500 leading-relaxed">
+                            ExCo users who get emailed when a Match Director requests permission to publish a match.
+                            They are also the ones who can approve or reject on the <strong class="text-stone-700">Publish requests</strong> page.
+                            Only users with the <code class="rounded bg-stone-100 px-1">ExCo</code> role appear here — give someone the role first if they need to approve matches.
+                        </p>
+                    </div>
+                    @if ($approverCandidates->isEmpty())
+                        <p class="text-xs text-amber-700">No users have the ExCo role yet. Assign at least one person before MDs start submitting publish requests.</p>
+                    @else
+                        <div class="space-y-1">
+                            @foreach ($approverCandidates as $candidate)
+                                @php
+                                    $selected = in_array((int) $candidate->id, $currentApprovers, true);
+                                @endphp
+                                <label class="flex items-start gap-2 text-sm text-stone-700">
+                                    <input type="checkbox"
+                                        name="match_publish_notify_user_ids[]"
+                                        value="{{ $candidate->id }}"
+                                        @checked(old('match_publish_notify_user_ids') !== null
+                                            ? in_array((string) $candidate->id, (array) old('match_publish_notify_user_ids', []), true)
+                                            : $selected)
+                                        class="mt-0.5 rounded border border-stone-300 text-emerald-600 focus:ring-emerald-500">
+                                    <span>
+                                        <span class="font-medium text-stone-800">{{ $candidate->name }}</span>
+                                        <span class="text-xs text-stone-500">({{ $candidate->email }})</span>
+                                    </span>
+                                </label>
+                            @endforeach
+                        </div>
+                    @endif
+                </div>
+
                 {{-- Notification master switch. --}}
                 @php
                     $notificationsEnabled = (bool) ($settings['notifications_enabled'] ?? true);

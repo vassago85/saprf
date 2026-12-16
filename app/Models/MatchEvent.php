@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\MatchPublishStatus;
 use App\Enums\MatchStage;
 use App\Services\MembershipValidationService;
 use Illuminate\Database\Eloquent\Builder;
@@ -75,6 +76,12 @@ class MatchEvent extends Model
         'estimated_shooters',
         'waitlist_enabled',
         'published',
+        'publish_status',
+        'publish_requested_by',
+        'publish_requested_at',
+        'publish_decided_by',
+        'publish_decided_at',
+        'publish_rejection_reason',
         'also_counts_for_provincial',
         'everyone_counts',
         'impact_match_id',
@@ -114,6 +121,9 @@ class MatchEvent extends Model
             'estimated_shooters' => 'integer',
             'waitlist_enabled' => 'boolean',
             'published' => 'boolean',
+            'publish_status' => MatchPublishStatus::class,
+            'publish_requested_at' => 'datetime',
+            'publish_decided_at' => 'datetime',
             'is_sa_championships' => 'boolean',
             'also_counts_for_provincial' => 'boolean',
             'everyone_counts' => 'boolean',
@@ -144,8 +154,57 @@ class MatchEvent extends Model
 
         static::saving(function (MatchEvent $match) {
             $match->published = $match->status !== 'draft';
+
+            // If the MD edits anything the approver cared about while the
+            // request is still pending, drop the request back to
+            // not_submitted so ExCo isn't reviewing a stale snapshot. The
+            // MD has to click "Request to publish" again for a re-review.
+            //
+            // Scope: user-visible, approver-relevant fields only. Things
+            // like score imports, payout state, or internal flags do not
+            // invalidate a pending request.
+            if ($match->exists
+                && $match->publish_status === MatchPublishStatus::Pending
+                && $match->isDirty(self::PUBLISH_REVIEW_FIELDS)
+                // The approve action itself flips status to `open` on
+                // the same save — don't fight that.
+                && ! $match->isDirty('status')
+            ) {
+                $match->publish_status = MatchPublishStatus::NotSubmitted;
+                $match->publish_requested_by = null;
+                $match->publish_requested_at = null;
+                $match->publish_rejection_reason = null;
+            }
         });
     }
+
+    /**
+     * Fields whose change invalidates a pending publish request. See the
+     * `saving` hook above. Deliberately narrow: approver cares about what
+     * the match *looks like* (name, date, venue, headline fees, MD), not
+     * about internal plumbing (Impact IDs, poster/banner swaps, cached
+     * registration-notified stamps).
+     */
+    public const PUBLISH_REVIEW_FIELDS = [
+        'name',
+        'match_date',
+        'match_end_date',
+        'match_type',
+        'series',
+        'series_level',
+        'venue_name',
+        'venue_location',
+        'city',
+        'club_id',
+        'match_director',
+        'match_director_contact',
+        'registration_open_date',
+        'registration_close_date',
+        'active_member_fee',
+        'club_entry_fee',
+        'registration_method',
+        'external_registration_url',
+    ];
 
     /**
      * Only official WhatsApp group invite links are stored. Trailing slash is
@@ -196,6 +255,38 @@ class MatchEvent extends Model
     public function creator(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');
+    }
+
+    public function publishRequester(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'publish_requested_by');
+    }
+
+    public function publishDecider(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'publish_decided_by');
+    }
+
+    /**
+     * The user who should be notified of the ExCo decision on this
+     * match's publish request. That's the submitter (so a delegated
+     * admin who submitted on an MD's behalf also gets the yes/no), with
+     * the creator as a fallback for historical rows that have no
+     * requester stamped — grandfathered approved matches, mostly.
+     */
+    public function publishDecisionRecipient(): ?User
+    {
+        return $this->publishRequester ?? $this->creator;
+    }
+
+    public function isPendingPublishApproval(): bool
+    {
+        return $this->publish_status === MatchPublishStatus::Pending;
+    }
+
+    public function wasPublishRejected(): bool
+    {
+        return $this->publish_status === MatchPublishStatus::Rejected;
     }
 
     public function registrations(): HasMany
@@ -1320,6 +1411,55 @@ class MatchEvent extends Model
         return ! $this->payouts()->where('payee_type', 'match_director')->exists();
     }
 
+    /**
+     * Draft stage has three sub-cases now that ExCo approval sits
+     * between the MD and the public calendar:
+     *
+     *   1. Setup incomplete — same as before, point at the Settings tab.
+     *   2. Setup complete, request not yet submitted — show "Request
+     *      to publish", POST to the publish-draft route which creates
+     *      the ExCo request.
+     *   3. Request pending — don't offer a primary action. The
+     *      awaiting-approval banner in the chrome tells the MD why.
+     */
+    private function draftNextAction(): ?array
+    {
+        if (! $this->hasRequiredSetup()) {
+            return [
+                'label' => 'Finish match setup',
+                'detail' => 'Add a match director and entry fee before you can request publication.',
+                'route' => 'matches.settings',
+                'params' => ['match' => $this->id],
+                'variant' => 'primary',
+            ];
+        }
+
+        if ($this->publish_status === MatchPublishStatus::Pending) {
+            // The banner in `_chrome.blade.php` is the one surface
+            // showing "Awaiting ExCo approval"; the Next step bar sits
+            // quiet while we wait on a decision.
+            return null;
+        }
+
+        $label = $this->publish_status === MatchPublishStatus::Rejected
+            ? 'Resubmit for publication'
+            : 'Request to publish';
+
+        $detail = $this->publish_status === MatchPublishStatus::Rejected
+            ? 'ExCo declined. Address the reason in the banner above, then resubmit when you are ready.'
+            : 'Send this to ExCo for approval. Entries open automatically once it is approved.';
+
+        return [
+            'label' => $label,
+            'detail' => $detail,
+            'route' => 'matches.publish-draft',
+            'params' => ['match' => $this->id],
+            'variant' => 'primary',
+            'method' => 'POST',
+            'confirm' => 'Send this match to ExCo for publication approval?',
+        ];
+    }
+
     private function payoutStatusLine(): string
     {
         $payout = $this->payouts()->where('payee_type', 'match_director')->latest('id')->first();
@@ -1348,23 +1488,7 @@ class MatchEvent extends Model
         $payout = $this->payouts()->where('payee_type', 'match_director')->latest('id')->first();
 
         return match ($stage) {
-            MatchStage::Draft => $this->hasRequiredSetup()
-                ? [
-                    'label' => 'Publish and open entries',
-                    'detail' => 'Fees are set. Publish the match so shooters can start entering.',
-                    'route' => 'matches.publish-draft',
-                    'params' => ['match' => $this->id],
-                    'variant' => 'primary',
-                    'method' => 'POST',
-                    'confirm' => 'Publish this match and open it for entries?',
-                ]
-                : [
-                    'label' => 'Finish match setup',
-                    'detail' => 'Add a match director and entry fee before entries can open.',
-                    'route' => 'matches.settings',
-                    'params' => ['match' => $this->id],
-                    'variant' => 'primary',
-                ],
+            MatchStage::Draft => $this->draftNextAction(),
             MatchStage::EntriesOpen => [
                 'label' => 'Close entries',
                 'detail' => 'Shut registrations when sign-ups are done. You can still edit entries from the Entries tab.',
