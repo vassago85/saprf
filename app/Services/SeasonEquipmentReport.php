@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\RifleConfiguration;
 use App\Models\Score;
 use App\Models\Standing;
+use App\Models\User;
 use App\Support\ChassisName;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -70,13 +71,15 @@ class SeasonEquipmentReport
             'shared_rifles' => 0,
             'groups' => [],
             'lines' => [],
+            'show_empty' => false,
+            'participation' => null,
         ];
     }
 
     /**
      * @return array<string, mixed>
      */
-    public function forYear(int $year): array
+    public function forYear(int $year, bool $includeEmpty = false, bool $withParticipation = false): array
     {
         $scorers = $this->scorers($year);
         $rifles = $this->rifles(
@@ -102,10 +105,11 @@ class SeasonEquipmentReport
                 $rendered[$key] = $block;
                 $any = $any || $block['shared'] > 0;
             }
-            if ($any) {
+            if ($any || $includeEmpty) {
                 $lines[] = [
                     'key' => $field['key'],
                     'label' => $field['label'],
+                    'filled' => $any,
                     'groups' => $rendered,
                 ];
             }
@@ -128,12 +132,14 @@ class SeasonEquipmentReport
                 ],
             ],
             'groups' => [
-                'centrefire' => ['label' => 'Full field', 'size' => $groups['centrefire']['size'], 'published' => true],
-                'centrefire_top' => ['label' => 'Top 10', 'size' => $groups['centrefire_top']['size'], 'published' => $groups['centrefire_top']['published']],
-                'rimfire' => ['label' => 'Full field', 'size' => $groups['rimfire']['size'], 'published' => true],
-                'rimfire_top' => ['label' => 'Top 10', 'size' => $groups['rimfire_top']['size'], 'published' => $groups['rimfire_top']['published']],
+                'centrefire' => ['label' => 'Full field', 'size' => $groups['centrefire']['size'], 'shared' => $groups['centrefire']['shared_people'], 'published' => true],
+                'centrefire_top' => ['label' => 'Top 10', 'size' => $groups['centrefire_top']['size'], 'shared' => $groups['centrefire_top']['shared_people'], 'published' => $groups['centrefire_top']['published']],
+                'rimfire' => ['label' => 'Full field', 'size' => $groups['rimfire']['size'], 'shared' => $groups['rimfire']['shared_people'], 'published' => true],
+                'rimfire_top' => ['label' => 'Top 10', 'size' => $groups['rimfire_top']['size'], 'shared' => $groups['rimfire_top']['shared_people'], 'published' => $groups['rimfire_top']['published']],
             ],
             'lines' => $lines,
+            'show_empty' => $includeEmpty,
+            'participation' => $withParticipation ? $this->participation($year, $scorers) : null,
         ];
     }
 
@@ -243,7 +249,7 @@ class SeasonEquipmentReport
         return [
             'size' => $rows->count(),
             'published' => $published,
-            'shared_people' => 0,
+            'shared_people' => count($pairs),
             'pairs' => $pairs,
         ];
     }
@@ -267,6 +273,150 @@ class SeasonEquipmentReport
     }
 
     /**
+     * @param  Collection<int, Collection<int, string>>  $scorers
+     * @return array<string, mixed>
+     */
+    private function participation(int $year, Collection $scorers): array
+    {
+        $centrefire = 0;
+        $rimfire = 0;
+        $both = 0;
+        foreach ($scorers as $seriesList) {
+            $shotCentrefire = $seriesList->contains('PRS');
+            $shotRimfire = $seriesList->contains('PR22');
+            if ($shotCentrefire) {
+                $centrefire++;
+            }
+            if ($shotRimfire) {
+                $rimfire++;
+            }
+            if ($shotCentrefire && $shotRimfire) {
+                $both++;
+            }
+        }
+
+        $ids = $scorers->keys()->map(fn ($id) => (int) $id)->all();
+        $provinces = [];
+        $clubRows = [];
+        $clubsListed = 0;
+        $clubsUnlisted = 0;
+        $divisions = [];
+        $months = [];
+        $matches = 0;
+        $updatedAt = null;
+
+        if ($ids !== []) {
+            $users = User::query()
+                ->whereIn('id', $ids)
+                ->with(['province:id,name', 'club:id,name'])
+                ->get(['id', 'province_id', 'club_id']);
+
+            $provinceCounts = [];
+            $clubCounts = [];
+            foreach ($users as $user) {
+                $provinceName = $user->province?->name ?? 'Not listed';
+                $provinceCounts[$provinceName] = ($provinceCounts[$provinceName] ?? 0) + 1;
+                if ($user->club?->name) {
+                    $clubCounts[$user->club->name] = ($clubCounts[$user->club->name] ?? 0) + 1;
+                } else {
+                    $clubsUnlisted++;
+                }
+            }
+
+            $provinces = $this->countRows($provinceCounts);
+            $clubsListed = count($clubCounts);
+            $clubRows = array_slice($this->countRows($clubCounts), 0, 8);
+
+            $rows = Score::query()
+                ->whereNotNull('scores.user_id')
+                ->whereIn('scores.user_id', $ids)
+                ->whereIn('scores.status', ScoreValidationService::VISIBLE_STATUSES)
+                ->join('matches', 'matches.id', '=', 'scores.match_id')
+                ->whereIn('matches.match_type', ['PR22', 'PRS'])
+                ->whereYear('matches.match_date', $year)
+                ->leftJoin('divisions', 'divisions.id', '=', 'scores.division_id')
+                ->get([
+                    'scores.user_id',
+                    'scores.updated_at',
+                    'matches.id as match_id',
+                    'matches.match_date',
+                    'divisions.name as division_name',
+                ]);
+
+            $matchIds = [];
+            $monthUsers = [];
+            $divisionUsers = [];
+            foreach ($rows as $row) {
+                $matchIds[(int) $row->match_id] = true;
+                $month = Carbon::parse($row->match_date)->format('Y-m');
+                $monthUsers[$month][(int) $row->user_id] = true;
+                if (is_string($row->division_name) && $row->division_name !== '') {
+                    $divisionUsers[$row->division_name][(int) $row->user_id] = true;
+                }
+                if ($row->updated_at !== null && ($updatedAt === null || $row->updated_at > $updatedAt)) {
+                    $updatedAt = $row->updated_at;
+                }
+            }
+
+            $matches = count($matchIds);
+            ksort($monthUsers);
+            foreach ($monthUsers as $month => $usersInMonth) {
+                $months[] = [
+                    'label' => Carbon::createFromFormat('Y-m', $month)->format('M'),
+                    'count' => count($usersInMonth),
+                ];
+            }
+
+            $divisionCounts = [];
+            foreach ($divisionUsers as $name => $usersInDivision) {
+                $divisionCounts[$name] = count($usersInDivision);
+            }
+            $divisions = $this->countRows($divisionCounts);
+        }
+
+        return [
+            'unique' => $scorers->count(),
+            'centrefire' => $centrefire,
+            'rimfire' => $rimfire,
+            'both' => $both,
+            'matches' => $matches,
+            'provinces' => $provinces,
+            'months' => $months,
+            'clubs' => [
+                'total' => $clubsListed,
+                'unlisted' => $clubsUnlisted,
+                'rows' => $clubRows,
+            ],
+            'divisions' => $divisions,
+            'updated_at' => $updatedAt === null
+                ? null
+                : Carbon::parse($updatedAt)->timezone('Africa/Johannesburg')->format('j F Y'),
+        ];
+    }
+
+    /**
+     * @param  array<string, int>  $counts
+     * @return array<int, array{label: string, count: int}>
+     */
+    private function countRows(array $counts): array
+    {
+        $rows = [];
+        foreach ($counts as $label => $count) {
+            $rows[] = ['label' => (string) $label, 'count' => $count];
+        }
+
+        usort($rows, function (array $a, array $b): int {
+            if ($a['count'] !== $b['count']) {
+                return $b['count'] <=> $a['count'];
+            }
+
+            return strcmp($a['label'], $b['label']);
+        });
+
+        return $rows;
+    }
+
+    /**
      * @param  array<int, array{0: int, 1: RifleConfiguration}>  $pairs
      * @return array{shared: int, rows: array<int, array{label: string, count: int}>}
      */
@@ -276,7 +426,10 @@ class SeasonEquipmentReport
         $shared = [];
 
         foreach ($pairs as [$userId, $rifle]) {
-            $label = $this->gear->normalise($column, $this->rawValue($rifle, $source));
+            $raw = $this->rawValue($rifle, $source);
+            $label = $column === 'chassis_model'
+                ? $raw
+                : $this->gear->normalise($column, $raw);
             if ($label === null) {
                 continue;
             }
@@ -312,8 +465,25 @@ class SeasonEquipmentReport
             'rifle_brand' => $rifle->make?->name,
             'scope_brand' => $rifle->opticMake?->name ?: $rifle->optic_make,
             'chassis_make' => ChassisName::from($rifle->chassis_description)->make,
-            'chassis_model' => ChassisName::from($rifle->chassis_description)->model,
+            'chassis_model' => $this->chassisModelLabel($rifle),
             default => $rifle->{$source},
         };
+    }
+
+    private function chassisModelLabel(RifleConfiguration $rifle): ?string
+    {
+        $parsed = ChassisName::from($rifle->chassis_description);
+        if ($parsed->model === null) {
+            return null;
+        }
+
+        $make = $this->gear->normalise('chassis_make', $parsed->make);
+        $column = $make === 'Gun Warrior' ? 'gun_warrior_chassis_model' : 'chassis_model';
+        $model = $this->gear->normalise($column, $parsed->model);
+        if ($model === null) {
+            return null;
+        }
+
+        return $make === null ? $model : $make.' '.$model;
     }
 }

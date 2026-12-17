@@ -175,6 +175,13 @@ Route::get('/season/{year}', [SeasonEquipmentController::class, 'show'])
     ->whereNumber('year')
     ->name('season.equipment.year');
 
+if (app()->environment('local')) {
+    Route::get('/season-preview', [SeasonEquipmentController::class, 'preview'])->name('season.preview');
+    Route::get('/season-preview/{year}', [SeasonEquipmentController::class, 'previewYear'])
+        ->whereNumber('year')
+        ->name('season.preview.year');
+}
+
 // Public "Represented South Africa" roster — every IPRF World Championship
 // appearance grouped by year. Powered by the admin-maintained
 // national_team_appearances table (admin UI lives at /national-team under

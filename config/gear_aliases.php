@@ -45,11 +45,21 @@ return [
 
     'chassis_model' => [
         'acc' => 'ACC',
+        'acc elite' => 'ACC Elite',
         'acc ellie' => 'ACC Ellie',
         'b2 spirit' => 'B2 Spirit',
-        'comp7' => 'Comp7',
+        'xrs' => 'XRS',
+    ],
+
+    // Only applied when the chassis make is Gun Warrior.
+    'gun_warrior_chassis_model' => [
+        'comp 7' => 'Gen 7 Comp',
+        'comp7' => 'Gen 7 Comp',
+        'competition' => 'Gen 7 Comp',
         'gen 7 comp' => 'Gen 7 Comp',
+        'gen 7 competition' => 'Gen 7 Comp',
         'gen7 comp' => 'Gen 7 Comp',
+        'gen7 competition' => 'Gen 7 Comp',
     ],
 
     'action' => [],

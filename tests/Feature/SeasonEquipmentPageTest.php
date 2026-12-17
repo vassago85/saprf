@@ -173,9 +173,8 @@ it('folds powder case and rolls a chassis model up to its make', function () {
         ->and($powder)->not->toContain('hodgdon')
         ->and($make)->toContain('MDT')
         ->and($make)->toContain('>3<')
-        ->and($model)->toContain('ACC')
-        ->and($model)->toContain('>1<')
-        ->and($model)->not->toContain('MDT');
+        ->and($model)->toContain('MDT ACC')
+        ->and($model)->toContain('>1<');
 });
 
 it('groups chassis makes and treats the same model spelling as one', function () {
@@ -209,12 +208,12 @@ it('groups chassis makes and treats the same model spelling as one', function ()
         ->and($make)->toContain('>2<')
         ->and($make)->not->toContain('AIM Engineering')
         ->and($make)->not->toContain('Gen 7 Comp')
-        ->and($model)->toContain('B2 Spirit')
+        ->and($model)->toContain('APW B2 Spirit')
         ->and($model)->toContain('>2<')
-        ->and($model)->toContain('Carbon X')
-        ->and($model)->toContain('Gen 7 Comp')
-        ->and($model)->toContain('Delta 22')
-        ->and($model)->toMatch('/<\/span>Delta\s*</')
+        ->and($model)->toContain('APW Carbon X')
+        ->and($model)->toContain('Gun Warrior Gen 7 Comp')
+        ->and($model)->toContain('AIM Delta 22')
+        ->and($model)->toMatch('/<\/span>AIM Delta\s*</')
         ->and($model)->not->toContain('B-2')
         ->and($model)->not->toContain('Engineering');
 });
@@ -234,6 +233,7 @@ it('collapses rifle and scope aliases and keeps a mistyped warrior on the chassi
     $brake = User::factory()->create();
     $brakeShort = User::factory()->create();
     $barrel = User::factory()->create();
+    $competition = User::factory()->create();
 
     seasonScore(seasonMatch('PRS', '2026-11-01'), $bare);
     seasonScore(seasonMatch('PRS', '2026-11-02'), $numbered);
@@ -244,6 +244,7 @@ it('collapses rifle and scope aliases and keeps a mistyped warrior on the chassi
     seasonScore(seasonMatch('PRS', '2026-11-07'), $brake);
     seasonScore(seasonMatch('PRS', '2026-11-08'), $brakeShort);
     seasonScore(seasonMatch('PRS', '2026-11-09'), $barrel);
+    seasonScore(seasonMatch('PRS', '2026-11-10'), $competition);
 
     seasonRifle($bare, 'PRS', ['firearm_make_id' => $cz->id]);
     seasonRifle($numbered, 'PRS', ['firearm_make_id' => $cz457->id]);
@@ -251,6 +252,7 @@ it('collapses rifle and scope aliases and keeps a mistyped warrior on the chassi
     seasonRifle($scopeFull, 'PRS', ['optic_make_id' => $akraOptics->id]);
     seasonRifle($typo, 'PRS', ['chassis_description' => 'Warrrior gen7 comp']);
     seasonRifle($gun, 'PRS', ['chassis_description' => 'Gunwarrior Comp7']);
+    seasonRifle($competition, 'PRS', ['chassis_description' => 'Warrior Gen 7 Competition']);
     seasonRifle($brake, 'PRS', ['muzzle_brake_description' => 'WARRIOR 22LR']);
     seasonRifle($brakeShort, 'PRS', ['muzzle_brake_description' => 'APW']);
     seasonRifle($barrel, 'PRS', ['barrel_description' => 'Warrior']);
@@ -270,13 +272,15 @@ it('collapses rifle and scope aliases and keeps a mistyped warrior on the chassi
         ->and($scopes)->toContain('Akra Optics')
         ->and($scopes)->toContain('>2<')
         ->and($makes)->toContain('Gun Warrior')
-        ->and($makes)->toContain('>2<')
+        ->and($makes)->toContain('>3<')
         ->and($makes)->not->toContain('Warrrior')
         ->and($makes)->not->toContain('Gunwarrior')
         ->and($makes)->not->toContain('Gen 7 Comp')
         ->and($makes)->not->toContain('Comp7')
-        ->and($models)->toContain('Gen 7 Comp')
-        ->and($models)->toContain('Comp7')
+        ->and($models)->toContain('Gun Warrior Gen 7 Comp')
+        ->and($models)->toContain('>3<')
+        ->and($models)->not->toContain('Comp7')
+        ->and($models)->not->toContain('Competition')
         ->and($brakes)->toContain('Gun Warrior')
         ->and($brakes)->toContain('>2<')
         ->and($brakes)->not->toContain('22LR')
@@ -318,6 +322,10 @@ it('returns 404 for a year with no scores', function () {
 
 it('shows an empty page when no season has a score', function () {
     $this->get('/season')->assertOk()->assertSee('No scored season is on the books yet.');
+});
+
+it('keeps the season preview off the public site outside local development', function () {
+    $this->get('/season-preview')->assertNotFound();
 });
 
 it('hides the season page and nav when site settings turn it off', function () {
