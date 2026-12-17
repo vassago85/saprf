@@ -108,7 +108,7 @@ it('keeps a centrefire rifle out of the rimfire list even when the brand matches
 
     expect($centrefire)->toContain('Howa Only')
         ->and($centrefire)->not->toContain('CZ 457 Only')
-        ->and($rimfire)->toContain('CZ 457 Only')
+        ->and($rimfire)->toContain('Cz 457 Only')
         ->and($rimfire)->not->toContain('Howa Only');
 });
 
@@ -149,7 +149,7 @@ it('includes a tie at rank 10', function () {
 
     expect($rimfire)->toContain('Tied Tenth')
         ->and($rimfire)->toContain('>2<')
-        ->and($rimfire)->toContain('2 of 2 shared this');
+        ->and($rimfire)->toContain('2 of 2 listed this');
 });
 
 it('folds powder case and rolls a chassis model up to its make', function () {
@@ -205,7 +205,7 @@ it('groups chassis makes and treats the same model spelling as one', function ()
         ->and($make)->toContain('>4<')
         ->and($make)->toContain('APW')
         ->and($make)->toContain('>3<')
-        ->and($make)->toContain('Warrior')
+        ->and($make)->toContain('Gun Warrior')
         ->and($make)->toContain('>2<')
         ->and($make)->not->toContain('AIM Engineering')
         ->and($make)->not->toContain('Gen 7 Comp')
@@ -214,9 +214,73 @@ it('groups chassis makes and treats the same model spelling as one', function ()
         ->and($model)->toContain('Carbon X')
         ->and($model)->toContain('Gen 7 Comp')
         ->and($model)->toContain('Delta 22')
-        ->and($model)->toContain('delta')
+        ->and($model)->toMatch('/<\/span>Delta\s*</')
         ->and($model)->not->toContain('B-2')
         ->and($model)->not->toContain('Engineering');
+});
+
+it('collapses rifle and scope aliases and keeps a mistyped warrior on the chassis make', function () {
+    $cz = FirearmMake::create(['name' => 'CZ']);
+    $cz457 = FirearmMake::create(['name' => 'CZ 457']);
+    $akra = OpticMake::create(['name' => 'AKRA']);
+    $akraOptics = OpticMake::create(['name' => 'Akra Optics']);
+
+    $bare = User::factory()->create();
+    $numbered = User::factory()->create();
+    $scopeShort = User::factory()->create();
+    $scopeFull = User::factory()->create();
+    $typo = User::factory()->create();
+    $gun = User::factory()->create();
+    $brake = User::factory()->create();
+    $brakeShort = User::factory()->create();
+    $barrel = User::factory()->create();
+
+    seasonScore(seasonMatch('PRS', '2026-11-01'), $bare);
+    seasonScore(seasonMatch('PRS', '2026-11-02'), $numbered);
+    seasonScore(seasonMatch('PRS', '2026-11-03'), $scopeShort);
+    seasonScore(seasonMatch('PRS', '2026-11-04'), $scopeFull);
+    seasonScore(seasonMatch('PRS', '2026-11-05'), $typo);
+    seasonScore(seasonMatch('PRS', '2026-11-06'), $gun);
+    seasonScore(seasonMatch('PRS', '2026-11-07'), $brake);
+    seasonScore(seasonMatch('PRS', '2026-11-08'), $brakeShort);
+    seasonScore(seasonMatch('PRS', '2026-11-09'), $barrel);
+
+    seasonRifle($bare, 'PRS', ['firearm_make_id' => $cz->id]);
+    seasonRifle($numbered, 'PRS', ['firearm_make_id' => $cz457->id]);
+    seasonRifle($scopeShort, 'PRS', ['optic_make_id' => $akra->id]);
+    seasonRifle($scopeFull, 'PRS', ['optic_make_id' => $akraOptics->id]);
+    seasonRifle($typo, 'PRS', ['chassis_description' => 'Warrrior gen7 comp']);
+    seasonRifle($gun, 'PRS', ['chassis_description' => 'Gunwarrior Comp7']);
+    seasonRifle($brake, 'PRS', ['muzzle_brake_description' => 'WARRIOR 22LR']);
+    seasonRifle($brakeShort, 'PRS', ['muzzle_brake_description' => 'APW']);
+    seasonRifle($barrel, 'PRS', ['barrel_description' => 'Warrior']);
+
+    $html = $this->get('/season/2026')->assertOk()->getContent();
+
+    $rifles = seasonGroup($html, 'rifle_brand', 'centrefire');
+    $scopes = seasonGroup($html, 'scope_brand', 'centrefire');
+    $makes = seasonGroup($html, 'chassis_make', 'centrefire');
+    $models = seasonGroup($html, 'chassis_model', 'centrefire');
+    $brakes = seasonGroup($html, 'muzzle_brake', 'centrefire');
+    $barrels = seasonGroup($html, 'barrel', 'centrefire');
+
+    expect($rifles)->toContain('CZ')
+        ->and($rifles)->toContain('>2<')
+        ->and($rifles)->not->toContain('CZ 457')
+        ->and($scopes)->toContain('Akra Optics')
+        ->and($scopes)->toContain('>2<')
+        ->and($makes)->toContain('Gun Warrior')
+        ->and($makes)->toContain('>2<')
+        ->and($makes)->not->toContain('Warrrior')
+        ->and($makes)->not->toContain('Gunwarrior')
+        ->and($makes)->not->toContain('Gen 7 Comp')
+        ->and($makes)->not->toContain('Comp7')
+        ->and($models)->toContain('Gen 7 Comp')
+        ->and($models)->toContain('Comp7')
+        ->and($brakes)->toContain('Gun Warrior')
+        ->and($brakes)->toContain('>2<')
+        ->and($brakes)->not->toContain('22LR')
+        ->and($barrels)->toContain('Gun Warrior');
 });
 
 it('does not treat a bullet weight as a manufacturer', function () {

@@ -35,7 +35,7 @@
                             <div class="rounded-2xl border border-stone-200 bg-stone-50 px-4 py-3">
                                 <dt class="text-xs font-medium uppercase tracking-wide text-stone-500">{{ $seriesStat['label'] }}</dt>
                                 <dd class="mt-1 font-heading text-2xl font-bold text-stone-900">{{ number_format($seriesStat['shooters']) }}</dd>
-                                <dd class="text-xs text-stone-500">{{ number_format($seriesStat['shared']) }} shared a rifle</dd>
+                                <dd class="text-xs text-stone-500">{{ number_format($seriesStat['shared']) }} listed their rifle</dd>
                             </div>
                         @endforeach
                     </dl>
@@ -47,7 +47,7 @@
             @if(! $page['year'])
                 <p class="text-stone-600">No scored season is on the books yet.</p>
             @elseif($page['lines'] === [])
-                <p class="text-stone-600">Nobody who shot in {{ $page['year'] }} has shared gear on a public rifle yet.</p>
+                <p class="text-stone-600">Nobody who shot in {{ $page['year'] }} has listed gear on a public rifle yet.</p>
             @else
                 <div class="space-y-6">
                     @foreach($page['lines'] as $line)
@@ -73,7 +73,7 @@
                                                     @if(! $group['published'])
                                                         <p class="mt-3 text-sm text-stone-500">Standings are not published yet.</p>
                                                     @elseif($block['rows'] === [])
-                                                        <p class="mt-3 text-sm text-stone-500">Nothing shared.</p>
+                                                        <p class="mt-3 text-sm text-stone-500">Nothing listed.</p>
                                                     @else
                                                         @php $max = max(array_column($block['rows'], 'count')); @endphp
                                                         <ol class="mt-3 space-y-2.5">
@@ -92,7 +92,7 @@
                                                             @endforeach
                                                         </ol>
                                                         <p class="mt-3 text-xs text-stone-500">
-                                                            {{ $block['shared'] }} of {{ $block['size'] }} shared this
+                                                            {{ $block['shared'] }} of {{ $block['size'] }} listed this
                                                         </p>
                                                     @endif
                                                 </div>

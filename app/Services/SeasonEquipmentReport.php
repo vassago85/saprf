@@ -11,6 +11,8 @@ use Illuminate\Support\Collection;
 
 class SeasonEquipmentReport
 {
+    public function __construct(private readonly GearNormaliser $gear) {}
+
     private const LIMIT = 10;
 
     /**
@@ -94,7 +96,7 @@ class SeasonEquipmentReport
             $rendered = [];
             $any = false;
             foreach ($groups as $key => $group) {
-                $block = $this->rankField($group['pairs'], $field['source']);
+                $block = $this->rankField($group['pairs'], $field['key'], $field['source']);
                 $block['size'] = $group['size'];
                 $block['published'] = $group['published'];
                 $rendered[$key] = $block;
@@ -126,9 +128,9 @@ class SeasonEquipmentReport
                 ],
             ],
             'groups' => [
-                'centrefire' => ['label' => 'Everyone who shot', 'size' => $groups['centrefire']['size'], 'published' => true],
+                'centrefire' => ['label' => 'Full field', 'size' => $groups['centrefire']['size'], 'published' => true],
                 'centrefire_top' => ['label' => 'Top 10', 'size' => $groups['centrefire_top']['size'], 'published' => $groups['centrefire_top']['published']],
-                'rimfire' => ['label' => 'Everyone who shot', 'size' => $groups['rimfire']['size'], 'published' => true],
+                'rimfire' => ['label' => 'Full field', 'size' => $groups['rimfire']['size'], 'published' => true],
                 'rimfire_top' => ['label' => 'Top 10', 'size' => $groups['rimfire_top']['size'], 'published' => $groups['rimfire_top']['published']],
             ],
             'lines' => $lines,
@@ -268,27 +270,24 @@ class SeasonEquipmentReport
      * @param  array<int, array{0: int, 1: RifleConfiguration}>  $pairs
      * @return array{shared: int, rows: array<int, array{label: string, count: int}>}
      */
-    private function rankField(array $pairs, string $source): array
+    private function rankField(array $pairs, string $column, string $source): array
     {
-        $usersByKey = [];
-        $spellings = [];
+        $usersByLabel = [];
         $shared = [];
 
         foreach ($pairs as [$userId, $rifle]) {
-            $normalized = $this->normalize($this->rawValue($rifle, $source));
-            if ($normalized === null) {
+            $label = $this->gear->normalise($column, $this->rawValue($rifle, $source));
+            if ($label === null) {
                 continue;
             }
-            $key = mb_strtolower($normalized);
-            $usersByKey[$key][$userId] = true;
-            $spellings[$key][$normalized][$userId] = true;
+            $usersByLabel[$label][$userId] = true;
             $shared[$userId] = true;
         }
 
         $rows = [];
-        foreach ($usersByKey as $key => $users) {
+        foreach ($usersByLabel as $label => $users) {
             $rows[] = [
-                'label' => $this->preferredSpelling($spellings[$key]),
+                'label' => $label,
                 'count' => count($users),
             ];
         }
@@ -316,34 +315,5 @@ class SeasonEquipmentReport
             'chassis_model' => ChassisName::from($rifle->chassis_description)->model,
             default => $rifle->{$source},
         };
-    }
-
-    private function normalize(?string $value): ?string
-    {
-        if ($value === null) {
-            return null;
-        }
-
-        $collapsed = preg_replace('/\s+/u', ' ', trim($value)) ?? '';
-
-        return $collapsed === '' ? null : $collapsed;
-    }
-
-    /**
-     * @param  array<string, array<int, bool>>  $spellings
-     */
-    private function preferredSpelling(array $spellings): string
-    {
-        $best = null;
-        $bestCount = -1;
-        foreach ($spellings as $spelling => $users) {
-            $count = count($users);
-            if ($count > $bestCount || ($count === $bestCount && ($best === null || strcmp($spelling, $best) < 0))) {
-                $best = $spelling;
-                $bestCount = $count;
-            }
-        }
-
-        return (string) $best;
     }
 }
