@@ -20,6 +20,21 @@
             @endif
 
             <div class="rounded-xl border border-stone-200 bg-white p-6 shadow-sm space-y-3">
+                <h2 class="font-heading text-lg font-semibold text-stone-900">Season gear</h2>
+                <p class="text-sm text-stone-500">
+                    The public Season page lists the most common kit for everyone who scored, and for the centrefire and rimfire top 10.
+                    Turning it off hides the nav link and the page.
+                </p>
+                <label class="flex items-start gap-3 cursor-pointer">
+                    <input type="hidden" name="season_equipment_enabled" value="0">
+                    <input type="checkbox" name="season_equipment_enabled" value="1"
+                           @checked(old('season_equipment_enabled', ($settings['season_equipment_enabled'] ?? '1')) == '1')
+                           class="mt-0.5 rounded border border-stone-300 text-emerald-600 focus:ring-emerald-500">
+                    <span class="text-sm font-medium text-stone-800">Show the Season page</span>
+                </label>
+            </div>
+
+            <div class="rounded-xl border border-stone-200 bg-white p-6 shadow-sm space-y-3">
                 <h2 class="font-heading text-lg font-semibold text-stone-900">IPRF Worlds countdown</h2>
                 <p class="text-sm text-stone-500">
                     Leave this blank while the final dates are still to be announced.

@@ -33,6 +33,11 @@ class SettingsService
     public const SHOW_NON_MEMBERS_ON_PODIUM = 'show_non_members_on_podium';
 
     /**
+     * Public Season gear page and its nav link. On until an owner turns it off.
+     */
+    public const SEASON_EQUIPMENT_ENABLED = 'season_equipment_enabled';
+
+    /**
      * User ids (as a JSON array) that should be emailed whenever an MD
      * requests ExCo approval to publish a match. Owner curates this
      * list from Site Settings; the picker is scoped to users who
@@ -101,6 +106,15 @@ class SettingsService
     public function cancellationRefundsEnabled(): bool
     {
         return (string) $this->get('cancellation_refunds_enabled', '0') === '1';
+    }
+
+    /**
+     * Public Season gear page. Missing setting stays on so the page is
+     * visible until an owner switches it off.
+     */
+    public function seasonEquipmentEnabled(): bool
+    {
+        return (string) $this->get(self::SEASON_EQUIPMENT_ENABLED, '1') === '1';
     }
 
     /**

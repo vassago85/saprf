@@ -84,6 +84,7 @@ use App\Http\Controllers\SitemapController;
 use App\Http\Controllers\SiteSettingsController;
 use App\Http\Controllers\SponsorController;
 use App\Http\Controllers\SponsorTierController;
+use App\Http\Controllers\SeasonEquipmentController;
 use App\Http\Controllers\StandingController;
 use App\Http\Controllers\UserManagementController;
 use App\Http\Controllers\VenueController;
@@ -168,6 +169,11 @@ Route::get('/standings/prs', [StandingController::class, 'publicDisciplineIndex'
 Route::get('/standings/pr22', [StandingController::class, 'publicDisciplineIndex'])
     ->defaults('series', 'PR22')
     ->name('standings.pr22');
+
+Route::get('/season', [SeasonEquipmentController::class, 'index'])->name('season.equipment');
+Route::get('/season/{year}', [SeasonEquipmentController::class, 'show'])
+    ->whereNumber('year')
+    ->name('season.equipment.year');
 
 // Public "Represented South Africa" roster — every IPRF World Championship
 // appearance grouped by year. Powered by the admin-maintained

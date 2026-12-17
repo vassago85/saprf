@@ -116,6 +116,7 @@ class SiteSettingsController extends Controller
             'turnstile_site_key' => ['nullable', 'string', 'max:255'],
             'turnstile_secret' => ['nullable', 'string', 'max:255'],
             'turnstile_enabled' => ['nullable', 'boolean'],
+            'season_equipment_enabled' => ['nullable', 'boolean'],
             // MD cost survey: public survey close date (blank = never closes)
             // + the admin inbox to notify on each new submission.
             'md_cost_survey_close_date' => ['nullable', 'string', 'max:32'],
@@ -292,6 +293,14 @@ class SiteSettingsController extends Controller
             $request->boolean('turnstile_enabled') ? '1' : '0',
             'Enable Cloudflare Turnstile challenge on /contact, /register, /login, /forgot-password (1=on, 0=off). Keys must also be configured for the widget to render.',
         );
+
+        if ($request->has('season_equipment_enabled')) {
+            $this->settingsService->set(
+                SettingsService::SEASON_EQUIPMENT_ENABLED,
+                $request->boolean('season_equipment_enabled') ? '1' : '0',
+                'Show the public Season gear page and its nav link (1=on, 0=off).',
+            );
+        }
 
         $this->auditLogService->log(
             $request->user(),
