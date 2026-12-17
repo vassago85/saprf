@@ -48,6 +48,15 @@ function seasonRifle(User $shooter, string $series, array $extra = []): RifleCon
     ], $extra));
 }
 
+function seasonGroup(string $html, string $line, string $group): string
+{
+    $section = substr($html, strpos($html, 'data-line="'.$line.'"'));
+    $start = strpos($section, 'data-group="'.$group.'"');
+    $next = strpos($section, 'data-group="', $start + 12);
+
+    return $next === false ? substr($section, $start) : substr($section, $start, $next - $start);
+}
+
 function seasonStanding(User $shooter, string $series, int $rank, string $season = '2026'): void
 {
     Standing::create([
@@ -84,19 +93,23 @@ it('counts a public rifle and ignores a private one', function () {
         ->and($html)->not->toContain('Secret Works');
 });
 
-it('counts one person once when both rifles share a scope brand', function () {
+it('keeps a centrefire rifle out of the rimfire list even when the brand matches', function () {
     $shooter = User::factory()->create();
-    $vortex = OpticMake::create(['name' => 'Shared Vortex']);
+    $howa = FirearmMake::create(['name' => 'Howa Only']);
+    $cz = FirearmMake::create(['name' => 'CZ 457 Only']);
     seasonScore(seasonMatch('PRS', '2026-05-01'), $shooter);
     seasonScore(seasonMatch('PR22', '2026-05-02'), $shooter);
-    seasonRifle($shooter, 'PRS', ['optic_make_id' => $vortex->id]);
-    seasonRifle($shooter, 'PR22', ['optic_make_id' => $vortex->id]);
+    seasonRifle($shooter, 'PRS', ['firearm_make_id' => $howa->id]);
+    seasonRifle($shooter, 'PR22', ['firearm_make_id' => $cz->id]);
 
     $html = $this->get('/season/2026')->assertOk()->getContent();
-    $everyone = substr($html, strpos($html, 'data-group="everyone"'), 800);
+    $centrefire = seasonGroup($html, 'rifle_brand', 'centrefire');
+    $rimfire = seasonGroup($html, 'rifle_brand', 'rimfire');
 
-    expect($everyone)->toContain('Shared Vortex')
-        ->and($everyone)->toContain('>1<');
+    expect($centrefire)->toContain('Howa Only')
+        ->and($centrefire)->not->toContain('CZ 457 Only')
+        ->and($rimfire)->toContain('CZ 457 Only')
+        ->and($rimfire)->not->toContain('Howa Only');
 });
 
 it('keeps rank 10 in the top 10 and leaves rank 11 out of that column', function () {
@@ -112,12 +125,12 @@ it('keeps rank 10 in the top 10 and leaves rank 11 out of that column', function
     seasonStanding($eleventh, 'PRS', 11);
 
     $html = $this->get('/season/2026')->assertOk()->getContent();
-    $centrefire = substr($html, strpos($html, 'data-line="rifle_brand"'));
-    $centrefire = substr($centrefire, strpos($centrefire, 'data-group="centrefire"'));
-    $centrefire = substr($centrefire, 0, strpos($centrefire, 'data-group="rimfire"'));
+    $top = seasonGroup($html, 'rifle_brand', 'centrefire_top');
+    $everyone = seasonGroup($html, 'rifle_brand', 'centrefire');
 
-    expect($centrefire)->toContain('Rank Ten Brand')
-        ->and($centrefire)->not->toContain('Rank Eleven Brand');
+    expect($top)->toContain('Rank Ten Brand')
+        ->and($top)->not->toContain('Rank Eleven Brand')
+        ->and($everyone)->toContain('Rank Eleven Brand');
 });
 
 it('includes a tie at rank 10', function () {
@@ -132,15 +145,14 @@ it('includes a tie at rank 10', function () {
     seasonStanding($b, 'PR22', 10);
 
     $html = $this->get('/season/2026')->assertOk()->getContent();
-    $rimfire = substr($html, strpos($html, 'data-line="rifle_brand"'));
-    $rimfire = substr($rimfire, strpos($rimfire, 'data-group="rimfire"'));
+    $rimfire = seasonGroup($html, 'rifle_brand', 'rimfire_top');
 
     expect($rimfire)->toContain('Tied Tenth')
         ->and($rimfire)->toContain('>2<')
         ->and($rimfire)->toContain('2 of 2 shared this');
 });
 
-it('folds powder case and keeps different chassis strings apart', function () {
+it('folds powder case and rolls a chassis model up to its make', function () {
     $one = User::factory()->create();
     $two = User::factory()->create();
     $three = User::factory()->create();
@@ -152,14 +164,59 @@ it('folds powder case and keeps different chassis strings apart', function () {
     seasonRifle($three, 'PRS', ['chassis_description' => 'MDT']);
 
     $html = $this->get('/season/2026')->assertOk()->getContent();
-    $powder = substr($html, strpos($html, 'data-line="powder"'));
-    $powderEveryone = substr($powder, strpos($powder, 'data-group="everyone"'), 2000);
+    $powder = seasonGroup($html, 'powder', 'centrefire');
+    $make = seasonGroup($html, 'chassis_make', 'centrefire');
+    $model = seasonGroup($html, 'chassis_model', 'centrefire');
 
-    expect($powderEveryone)->toContain('Hodgdon')
-        ->and($powderEveryone)->toContain('>2<')
-        ->and($powderEveryone)->not->toContain('hodgdon')
-        ->and($html)->toContain('MDT ACC')
-        ->and(substr_count($html, 'MDT'))->toBeGreaterThan(substr_count($html, 'MDT ACC'));
+    expect($powder)->toContain('Hodgdon')
+        ->and($powder)->toContain('>2<')
+        ->and($powder)->not->toContain('hodgdon')
+        ->and($make)->toContain('MDT')
+        ->and($make)->toContain('>3<')
+        ->and($model)->toContain('ACC')
+        ->and($model)->toContain('>1<')
+        ->and($model)->not->toContain('MDT');
+});
+
+it('groups chassis makes and treats the same model spelling as one', function () {
+    $entries = [
+        'APW B-2 Spirit',
+        'APW B2 Spirit',
+        'APW Carbon X',
+        'Warrior',
+        'Warrior Gen 7 Comp',
+        'AIM Engineering',
+        'AIM',
+        'Aim Delta 22',
+        'Aim delta',
+    ];
+
+    foreach ($entries as $index => $chassis) {
+        $shooter = User::factory()->create();
+        seasonScore(seasonMatch('PRS', '2026-08-'.str_pad((string) ($index + 10), 2, '0', STR_PAD_LEFT)), $shooter);
+        seasonRifle($shooter, 'PRS', ['chassis_description' => $chassis]);
+    }
+
+    $html = $this->get('/season/2026')->assertOk()->getContent();
+    $make = seasonGroup($html, 'chassis_make', 'centrefire');
+    $model = seasonGroup($html, 'chassis_model', 'centrefire');
+
+    expect($make)->toContain('AIM')
+        ->and($make)->toContain('>4<')
+        ->and($make)->toContain('APW')
+        ->and($make)->toContain('>3<')
+        ->and($make)->toContain('Warrior')
+        ->and($make)->toContain('>2<')
+        ->and($make)->not->toContain('AIM Engineering')
+        ->and($make)->not->toContain('Gen 7 Comp')
+        ->and($model)->toContain('B2 Spirit')
+        ->and($model)->toContain('>2<')
+        ->and($model)->toContain('Carbon X')
+        ->and($model)->toContain('Gen 7 Comp')
+        ->and($model)->toContain('Delta 22')
+        ->and($model)->toContain('delta')
+        ->and($model)->not->toContain('B-2')
+        ->and($model)->not->toContain('Engineering');
 });
 
 it('does not treat a bullet weight as a manufacturer', function () {

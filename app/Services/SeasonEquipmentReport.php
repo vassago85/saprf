@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\RifleConfiguration;
 use App\Models\Score;
 use App\Models\Standing;
+use App\Support\ChassisName;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 
@@ -18,7 +19,8 @@ class SeasonEquipmentReport
     private const FIELDS = [
         ['key' => 'rifle_brand', 'label' => 'Rifle brand', 'source' => 'rifle_brand'],
         ['key' => 'scope_brand', 'label' => 'Scope brand', 'source' => 'scope_brand'],
-        ['key' => 'chassis', 'label' => 'Chassis', 'source' => 'chassis_description'],
+        ['key' => 'chassis_make', 'label' => 'Chassis make', 'source' => 'chassis_make'],
+        ['key' => 'chassis_model', 'label' => 'Chassis model', 'source' => 'chassis_model'],
         ['key' => 'action', 'label' => 'Action', 'source' => 'action_description'],
         ['key' => 'barrel', 'label' => 'Barrel', 'source' => 'barrel_description'],
         ['key' => 'trigger', 'label' => 'Trigger', 'source' => 'trigger_description'],
@@ -81,9 +83,10 @@ class SeasonEquipmentReport
         );
 
         $groups = [
-            'everyone' => $this->everyoneGroup($scorers, $rifles),
-            'centrefire' => $this->topTenGroup($year, 'PRS', 'Centrefire top 10', $rifles),
-            'rimfire' => $this->topTenGroup($year, 'PR22', 'Rimfire top 10', $rifles),
+            'centrefire' => $this->seriesGroup($scorers, $rifles, 'PRS'),
+            'centrefire_top' => $this->topTenGroup($year, 'PRS', $rifles),
+            'rimfire' => $this->seriesGroup($scorers, $rifles, 'PR22'),
+            'rimfire_top' => $this->topTenGroup($year, 'PR22', $rifles),
         ];
 
         $lines = [];
@@ -110,11 +113,23 @@ class SeasonEquipmentReport
             'year' => $year,
             'years' => $this->years(),
             'shooters' => $scorers->count(),
-            'shared_rifles' => $groups['everyone']['shared_people'],
+            'series' => [
+                'centrefire' => [
+                    'label' => 'Centrefire',
+                    'shooters' => $groups['centrefire']['size'],
+                    'shared' => $groups['centrefire']['shared_people'],
+                ],
+                'rimfire' => [
+                    'label' => 'Rimfire',
+                    'shooters' => $groups['rimfire']['size'],
+                    'shared' => $groups['rimfire']['shared_people'],
+                ],
+            ],
             'groups' => [
-                'everyone' => ['label' => 'Everyone who shot', 'size' => $groups['everyone']['size'], 'published' => true],
-                'centrefire' => ['label' => 'Centrefire top 10', 'size' => $groups['centrefire']['size'], 'published' => $groups['centrefire']['published']],
-                'rimfire' => ['label' => 'Rimfire top 10', 'size' => $groups['rimfire']['size'], 'published' => $groups['rimfire']['published']],
+                'centrefire' => ['label' => 'Everyone who shot', 'size' => $groups['centrefire']['size'], 'published' => true],
+                'centrefire_top' => ['label' => 'Top 10', 'size' => $groups['centrefire_top']['size'], 'published' => $groups['centrefire_top']['published']],
+                'rimfire' => ['label' => 'Everyone who shot', 'size' => $groups['rimfire']['size'], 'published' => true],
+                'rimfire_top' => ['label' => 'Top 10', 'size' => $groups['rimfire_top']['size'], 'published' => $groups['rimfire_top']['published']],
             ],
             'lines' => $lines,
         ];
@@ -169,23 +184,26 @@ class SeasonEquipmentReport
      * @param  Collection<string, RifleConfiguration>  $rifles
      * @return array{size: int, published: bool, shared_people: int, pairs: array<int, array{0: int, 1: RifleConfiguration}>}
      */
-    private function everyoneGroup(Collection $scorers, Collection $rifles): array
+    private function seriesGroup(Collection $scorers, Collection $rifles, string $series): array
     {
         $pairs = [];
         $shared = [];
+        $size = 0;
         foreach ($scorers as $userId => $seriesList) {
-            foreach ($seriesList as $series) {
-                $rifle = $rifles->get($userId.'|'.$series);
-                if ($rifle === null) {
-                    continue;
-                }
-                $pairs[] = [(int) $userId, $rifle];
-                $shared[(int) $userId] = true;
+            if (! $seriesList->contains($series)) {
+                continue;
             }
+            $size++;
+            $rifle = $rifles->get($userId.'|'.$series);
+            if ($rifle === null) {
+                continue;
+            }
+            $pairs[] = [(int) $userId, $rifle];
+            $shared[(int) $userId] = true;
         }
 
         return [
-            'size' => $scorers->count(),
+            'size' => $size,
             'published' => true,
             'shared_people' => count($shared),
             'pairs' => $pairs,
@@ -196,9 +214,8 @@ class SeasonEquipmentReport
      * @param  Collection<string, RifleConfiguration>  $rifles
      * @return array{size: int, published: bool, shared_people: int, pairs: array<int, array{0: int, 1: RifleConfiguration}>}
      */
-    private function topTenGroup(int $year, string $series, string $label, Collection $rifles): array
+    private function topTenGroup(int $year, string $series, Collection $rifles): array
     {
-        unset($label);
         $base = Standing::query()
             ->where('series', $series)
             ->where('season', (string) $year)
@@ -295,6 +312,8 @@ class SeasonEquipmentReport
         return match ($source) {
             'rifle_brand' => $rifle->make?->name,
             'scope_brand' => $rifle->opticMake?->name ?: $rifle->optic_make,
+            'chassis_make' => ChassisName::from($rifle->chassis_description)->make,
+            'chassis_model' => ChassisName::from($rifle->chassis_description)->model,
             default => $rifle->{$source},
         };
     }
