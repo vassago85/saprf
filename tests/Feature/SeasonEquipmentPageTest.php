@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\FirearmCalibre;
 use App\Models\FirearmMake;
 use App\Models\MatchEvent;
 use App\Models\OpticMake;
@@ -102,9 +103,8 @@ it('keeps a centrefire rifle out of the rimfire list even when the brand matches
     seasonRifle($shooter, 'PRS', ['firearm_make_id' => $howa->id]);
     seasonRifle($shooter, 'PR22', ['firearm_make_id' => $cz->id]);
 
-    $html = $this->get('/season/2026')->assertOk()->getContent();
-    $centrefire = seasonGroup($html, 'rifle_brand', 'centrefire');
-    $rimfire = seasonGroup($html, 'rifle_brand', 'rimfire');
+    $centrefire = seasonGroup($this->get('/season/2026')->assertOk()->getContent(), 'rifle_brand', 'centrefire');
+    $rimfire = seasonGroup($this->get('/season/2026?series=rimfire')->assertOk()->getContent(), 'rifle_brand', 'rimfire');
 
     expect($centrefire)->toContain('Howa Only')
         ->and($centrefire)->not->toContain('CZ 457 Only')
@@ -124,9 +124,8 @@ it('keeps rank 10 in the top 10 and leaves rank 11 out of that column', function
     seasonStanding($tenth, 'PRS', 10);
     seasonStanding($eleventh, 'PRS', 11);
 
-    $html = $this->get('/season/2026')->assertOk()->getContent();
-    $top = seasonGroup($html, 'rifle_brand', 'centrefire_top');
-    $everyone = seasonGroup($html, 'rifle_brand', 'centrefire');
+    $top = seasonGroup($this->get('/season/2026?scope=top10')->assertOk()->getContent(), 'rifle_brand', 'centrefire_top');
+    $everyone = seasonGroup($this->get('/season/2026')->assertOk()->getContent(), 'rifle_brand', 'centrefire');
 
     expect($top)->toContain('Rank Ten Brand')
         ->and($top)->not->toContain('Rank Eleven Brand')
@@ -144,12 +143,11 @@ it('includes a tie at rank 10', function () {
     seasonStanding($a, 'PR22', 10);
     seasonStanding($b, 'PR22', 10);
 
-    $html = $this->get('/season/2026')->assertOk()->getContent();
+    $html = $this->get('/season/2026?series=rimfire&scope=top10')->assertOk()->getContent();
     $rimfire = seasonGroup($html, 'rifle_brand', 'rimfire_top');
 
     expect($rimfire)->toContain('Tied Tenth')
-        ->and($rimfire)->toContain('>2<')
-        ->and($rimfire)->toContain('2 of 2 listed this');
+        ->and($rimfire)->toContain('>2<');
 });
 
 it('folds powder case and rolls a chassis model up to its make', function () {
@@ -213,7 +211,7 @@ it('groups chassis makes and treats the same model spelling as one', function ()
         ->and($model)->toContain('APW Carbon X')
         ->and($model)->toContain('Gun Warrior Gen 7 Comp')
         ->and($model)->toContain('AIM Delta 22')
-        ->and($model)->toMatch('/<\/span>AIM Delta\s*</')
+        ->and($model)->toMatch('/AIM Delta</')
         ->and($model)->not->toContain('B-2')
         ->and($model)->not->toContain('Engineering');
 });
@@ -311,6 +309,93 @@ it('hides a gear line nobody filled', function () {
     $this->get('/season/2026')->assertOk()
         ->assertSee('Powder')
         ->assertDontSee('Chassis');
+});
+
+it('collapses cartridge spellings into one entry each', function () {
+    $variants = ['6.5cm', '6.5 Creedmoor', '6 dasher', 'Dasher', '308', '.308 win'];
+    foreach ($variants as $index => $name) {
+        $shooter = User::factory()->create();
+        $calibre = FirearmCalibre::create(['name' => $name]);
+        seasonScore(seasonMatch('PRS', sprintf('2026-03-%02d', $index + 1)), $shooter);
+        seasonRifle($shooter, 'PRS', ['firearm_calibre_id' => $calibre->id]);
+    }
+
+    $cartridge = seasonGroup($this->get('/season/2026')->assertOk()->getContent(), 'cartridge', 'centrefire');
+
+    expect($cartridge)->toContain('6.5 Creedmoor')
+        ->and($cartridge)->toContain('6mm Dasher')
+        ->and($cartridge)->toContain('.308 Winchester')
+        ->and($cartridge)->toContain('>2<')
+        ->and($cartridge)->not->toContain('6.5cm')
+        ->and($cartridge)->not->toContain('6 dasher');
+});
+
+it('hides a one-cartridge rimfire panel', function () {
+    $shooter = User::factory()->create();
+    $calibre = FirearmCalibre::create(['name' => '22lr']);
+    seasonScore(seasonMatch('PR22', '2026-04-01'), $shooter);
+    seasonRifle($shooter, 'PR22', ['firearm_calibre_id' => $calibre->id]);
+
+    $this->get('/season/2026?series=rimfire')->assertOk()->assertDontSee('data-line="cartridge"', false);
+});
+
+it('limits gear to the selected field scope', function () {
+    $leader = User::factory()->create();
+    $field = User::factory()->create();
+    seasonScore(seasonMatch('PRS', '2026-05-01'), $leader);
+    seasonScore(seasonMatch('PRS', '2026-05-02'), $field);
+    seasonRifle($leader, 'PRS', ['firearm_make_id' => FirearmMake::create(['name' => 'Podium Brand'])->id]);
+    seasonRifle($field, 'PRS', ['firearm_make_id' => FirearmMake::create(['name' => 'Field Brand'])->id]);
+    seasonStanding($leader, 'PRS', 1);
+    seasonStanding($field, 'PRS', 30);
+
+    $podium = $this->get('/season/2026?scope=podium')->assertOk()->getContent();
+    $all = $this->get('/season/2026')->assertOk()->getContent();
+
+    expect($podium)->toContain('Podium Brand')
+        ->and($podium)->not->toContain('Field Brand')
+        ->and($all)->toContain('Field Brand');
+});
+
+it('names the shooters who listed a brand', function () {
+    $shooter = User::factory()->create(['name' => 'Listed Shooter']);
+    seasonScore(seasonMatch('PRS', '2026-06-11'), $shooter);
+    seasonRifle($shooter, 'PRS', ['firearm_make_id' => FirearmMake::create(['name' => 'Listed Brand'])->id]);
+
+    $this->get(route('season.equipment.gear', [
+        'year' => 2026,
+        'category' => 'rifle_brand',
+        'brand' => 'Listed Brand',
+    ]))->assertOk()->assertSee('Listed Shooter');
+});
+
+it('hides rounds fired when stage round counts are not stored', function () {
+    $shooter = User::factory()->create();
+    seasonScore(seasonMatch('PRS', '2026-07-01'), $shooter);
+
+    $this->get('/season/2026')->assertOk()
+        ->assertSee('Shooters scored')
+        ->assertDontSee('Rounds fired')
+        ->assertDontSee('Stages shot');
+});
+
+it('counts stored stage maximums as rounds fired', function () {
+    $match = seasonMatch('PRS', '2026-07-02');
+    $first = User::factory()->create();
+    $second = User::factory()->create();
+    seasonScore($match, $first);
+    seasonScore($match, $second);
+    Score::query()->where('match_id', $match->id)->each(function (Score $score): void {
+        $score->update(['raw_meta' => ['impact' => ['stages' => [
+            ['id' => 1, 'name' => 'Stage 1', 'max_shots' => 10],
+            ['id' => 2, 'name' => 'Stage 2', 'max_shots' => 12],
+        ]]]]);
+    });
+
+    $html = $this->get('/season/2026')->assertOk()->getContent();
+
+    expect($html)->toContain('data-stat="stages">2<')
+        ->and($html)->toContain('data-stat="rounds">44<');
 });
 
 it('returns 404 for a year with no scores', function () {

@@ -29,13 +29,13 @@ class SeasonEquipmentController extends Controller
 
         $years = $report->years();
         if ($years === []) {
-            return view('season.preview', ['page' => $report->empty()]);
+            return view('season.equipment', ['page' => $report->empty()]);
         }
 
         return redirect()->route('season.preview.year', $years[0]);
     }
 
-    public function previewYear(Request $request, SeasonEquipmentReport $report, SettingsService $settings, int $year): View
+    public function previewYear(Request $request, SeasonEquipmentReport $report, SettingsService $settings, int $year): RedirectResponse
     {
         abort_unless(app()->environment('local'), 404);
         abort_unless($settings->seasonEquipmentEnabled(), 404);
@@ -44,12 +44,10 @@ class SeasonEquipmentController extends Controller
             abort(404);
         }
 
-        return view('season.preview', [
-            'page' => $report->forYear($year, $request->boolean('empty'), true),
-        ]);
+        return redirect()->route('season.equipment.year', ['year' => $year] + $request->query());
     }
 
-    public function show(SeasonEquipmentReport $report, SettingsService $settings, int $year): View
+    public function show(Request $request, SeasonEquipmentReport $report, SettingsService $settings, int $year): View
     {
         abort_unless($settings->seasonEquipmentEnabled(), 404);
 
@@ -58,7 +56,46 @@ class SeasonEquipmentController extends Controller
         }
 
         return view('season.equipment', [
-            'page' => $report->forYear($year),
+            'page' => $this->seasonPage($request, $report, $year),
         ]);
+    }
+
+    public function gear(Request $request, SeasonEquipmentReport $report, SettingsService $settings, int $year, string $category, string $brand): View
+    {
+        abort_unless($settings->seasonEquipmentEnabled(), 404);
+
+        if (! in_array($year, $report->years(), true)) {
+            abort(404);
+        }
+
+        $detail = $report->drilldown(
+            $year,
+            (string) $request->query('series', 'centrefire'),
+            (string) $request->query('scope', 'all'),
+            $request->integer('division') ?: null,
+            $category,
+            $brand,
+        );
+        abort_if($detail === null, 404);
+
+        return view('season.gear', ['detail' => $detail]);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function seasonPage(Request $request, SeasonEquipmentReport $report, int $year): array
+    {
+        $series = $request->query('series');
+        $scope = $request->query('scope');
+        $chart = $request->query('chart');
+
+        return $report->page(
+            $year,
+            is_string($series) ? $series : 'centrefire',
+            is_string($scope) ? $scope : 'all',
+            $request->integer('division') ?: null,
+            is_string($chart) ? $chart : null,
+        );
     }
 }

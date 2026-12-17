@@ -171,6 +171,11 @@ Route::get('/standings/pr22', [StandingController::class, 'publicDisciplineIndex
     ->name('standings.pr22');
 
 Route::get('/season', [SeasonEquipmentController::class, 'index'])->name('season.equipment');
+Route::get('/season/{year}/gear/{category}/{brand}', [SeasonEquipmentController::class, 'gear'])
+    ->whereNumber('year')
+    ->where('category', '[a-z_]+')
+    ->where('brand', '.*')
+    ->name('season.equipment.gear');
 Route::get('/season/{year}', [SeasonEquipmentController::class, 'show'])
     ->whereNumber('year')
     ->name('season.equipment.year');
