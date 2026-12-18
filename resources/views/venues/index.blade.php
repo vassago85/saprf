@@ -103,7 +103,7 @@
                                         </form>
                                     </div>
                                     @else
-                                    <span class="text-xs text-stone-400" title="Match directors can submit new venues. Edits require admin approval.">View only</span>
+                                    <span class="text-xs text-stone-400" title="Edits are restricted to Admin, Owner and Developer.">View only</span>
                                     @endrole
                                 </td>
                             </tr>

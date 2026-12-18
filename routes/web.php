@@ -27,8 +27,8 @@ use App\Http\Controllers\Exco\ExcoActionController;
 use App\Http\Controllers\Exco\ExcoAgendaItemController;
 use App\Http\Controllers\Exco\ExcoMeetingController;
 use App\Http\Controllers\Exco\ExcoMemberController;
-use App\Http\Controllers\Exco\MatchPublishRequestController;
 use App\Http\Controllers\Exco\ExcoMinuteAmendmentController;
+use App\Http\Controllers\Exco\MatchPublishRequestController;
 use App\Http\Controllers\FamilyController;
 use App\Http\Controllers\FaqController;
 use App\Http\Controllers\FederationColourAwardsController;
@@ -55,6 +55,7 @@ use App\Http\Controllers\NationalTeamAppearanceController;
 use App\Http\Controllers\NationalTeamController;
 use App\Http\Controllers\NotificationPreferencesController;
 use App\Http\Controllers\PaymentController;
+use App\Http\Controllers\PostMatchReportController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\ProvincialCommitteeController;
 use App\Http\Controllers\ProvincialMembersController;
@@ -70,6 +71,7 @@ use App\Http\Controllers\SascocReportController;
 use App\Http\Controllers\SavedDistributionListController;
 use App\Http\Controllers\ScoreController;
 use App\Http\Controllers\ScoreImportController;
+use App\Http\Controllers\SeasonEquipmentController;
 use App\Http\Controllers\Selection\PublicSelectionPolicyController;
 use App\Http\Controllers\Selection\SelectionAppealController;
 use App\Http\Controllers\Selection\SelectionAthleteController;
@@ -84,7 +86,6 @@ use App\Http\Controllers\SitemapController;
 use App\Http\Controllers\SiteSettingsController;
 use App\Http\Controllers\SponsorController;
 use App\Http\Controllers\SponsorTierController;
-use App\Http\Controllers\SeasonEquipmentController;
 use App\Http\Controllers\StandingController;
 use App\Http\Controllers\UserManagementController;
 use App\Http\Controllers\VenueController;
@@ -717,9 +718,12 @@ Route::middleware(['auth', 'verified', 'profile.complete'])->group(function (): 
         Route::get('/ammo-strings/{ammoString}/export.csv', [AmmoStringController::class, 'exportCsv'])->name('ammo-strings.export.csv');
     });
 
-    // Venues — match directors can browse + submit new ones (auto goes to approval
-    // queue); edits/deletes require federation admin or owner sign-off.
-    Route::middleware(['role:developer|exco|owner|admin|match_director'])->group(function (): void {
+    // Venues — admin/exco/owner address book + create/edit. Match directors
+    // enter a venue inline on the match creation form via the venue selector
+    // (see resources/views/matches/_venue-selector.blade.php), so they never
+    // need to visit this page; keeping the route open to them was a hidden
+    // second door to the same job and the menu already hid it.
+    Route::middleware(['role:developer|exco|owner|admin'])->group(function (): void {
         Route::get('/venues', [VenueController::class, 'index'])->name('venues.index');
         Route::get('/venues/create', [VenueController::class, 'create'])->name('venues.create');
         Route::post('/venues', [VenueController::class, 'store'])->name('venues.store');
@@ -761,9 +765,9 @@ Route::middleware(['auth', 'verified', 'profile.complete'])->group(function (): 
             // Only renders on a `final`-level match; the controller redirects
             // away with a flash on anything else so an MD who clicks it on
             // the wrong match is not stuck on a 404.
-            Route::get('/post-match-report', [\App\Http\Controllers\PostMatchReportController::class, 'show'])
+            Route::get('/post-match-report', [PostMatchReportController::class, 'show'])
                 ->name('matches.post-match-report');
-            Route::get('/post-match-report/pdf', [\App\Http\Controllers\PostMatchReportController::class, 'pdf'])
+            Route::get('/post-match-report/pdf', [PostMatchReportController::class, 'pdf'])
                 ->name('matches.post-match-report.pdf');
             // MD "scores are checked — send the notifications" gate. POST
             // routes (not GET) so a prefetch / crawler can't accidentally

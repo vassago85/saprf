@@ -38,15 +38,24 @@
                 @if (isset($slot) && ! $slot->isEmpty())
                     {{ $slot }}
                 @else
+                    {{-- Signed-in users almost never want to go to the public
+                         marketing page from a 403/404 — they want to get back
+                         into the app or sign out. Guests get the inverse. --}}
                     <div class="flex flex-col sm:flex-row gap-3 justify-center">
-                        <a href="{{ url('/') }}" class="px-5 py-2.5 rounded-xl bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 transition">
-                            Return home
-                        </a>
                         @auth
-                            <a href="{{ url('/dashboard') }}" class="px-5 py-2.5 rounded-xl bg-stone-100 text-stone-700 text-sm font-semibold hover:bg-stone-200 transition">
+                            <a href="{{ url('/dashboard') }}" class="px-5 py-2.5 rounded-xl bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 transition">
                                 Go to dashboard
                             </a>
+                            <form method="POST" action="{{ route('logout') }}" class="inline">
+                                @csrf
+                                <button type="submit" class="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-stone-100 text-stone-700 text-sm font-semibold hover:bg-stone-200 transition">
+                                    Sign out
+                                </button>
+                            </form>
                         @else
+                            <a href="{{ route('login') }}" class="px-5 py-2.5 rounded-xl bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 transition">
+                                Sign in
+                            </a>
                             <a href="{{ url('/events') }}" class="px-5 py-2.5 rounded-xl bg-stone-100 text-stone-700 text-sm font-semibold hover:bg-stone-200 transition">
                                 Browse events
                             </a>

@@ -1,10 +1,16 @@
 <?php
 
+use App\Http\Middleware\EnsureProfileComplete;
 use App\Models\ContactMessage;
 use App\Models\FirearmMake;
+use App\Models\MatchEvent;
+use App\Models\MatchRegistration;
+use App\Models\Membership;
+use App\Models\Province;
 use App\Models\User;
 use App\Navigation\SidebarMenu;
 use App\Support\SidebarNavigation;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 
 beforeEach(function () {
@@ -13,7 +19,7 @@ beforeEach(function () {
     // Giving sidebar test users an active membership (required for the Kit
     // group to appear) also activates the EnsureProfileComplete redirect;
     // that gate has its own tests.
-    $this->withoutMiddleware(\App\Http\Middleware\EnsureProfileComplete::class);
+    $this->withoutMiddleware(EnsureProfileComplete::class);
 });
 
 function staffUser(string $role): User
@@ -26,7 +32,7 @@ function staffUser(string $role): User
     // only shown to active SAPRF members. The staff users in this suite are
     // expected to see the full shooter nav, so give each one a paid
     // membership. Non-active cases are covered by a dedicated test below.
-    \App\Models\Membership::create([
+    Membership::create([
         'user_id' => $user->id,
         'saprf_number' => 'T-SIDEBAR-'.$user->id,
         'membership_type' => 'paid',
@@ -161,21 +167,25 @@ it('places every current admin route in exactly one nav item', function () {
             'financials.dashboard', 'financials.income', 'financials.expenses',
             'financials.payouts', 'financials.credit-refunds.index',
             'financials.transactions', 'sponsors.index',
-            'reports.index', 'reports.participation', 'reports.selection',
-            'reports.sponsorship', 'sascoc-report.index',
+            // Reports collapsed to the hub — participation/selection/
+            // sponsorship/sascoc/md-cost-surveys all reachable from it.
+            'reports.index',
             'exco.meetings.index', 'exco.actions.index', 'exco.disciplinary.index',
-            'exco.members.index', 'exco.prompts',
+            'exco.members.index',
+            // Setup items that moved out of Competition/Finance into
+            // Settings; they are still catalog entries, just relocated.
             'fees.index', 'divisions.index', 'qualification-rules.index',
             'sponsor-tiers.index', 'site-settings.index',
             'user-management.index', 'audit-logs.index', 'email-logs.index',
+            'developer.mail.index', 'developer.backups.index',
         ]);
 });
 
-function requestForRoute(string $routeName): Illuminate\Http\Request
+function requestForRoute(string $routeName): Request
 {
     $route = app('router')->getRoutes()->getByName($routeName);
     expect($route)->not->toBeNull("Route {$routeName} is missing");
-    $request = Illuminate\Http\Request::create('/'.ltrim($route->uri(), '/'));
+    $request = Request::create('/'.ltrim($route->uri(), '/'));
     $request->setRouteResolver(fn () => $route);
 
     return $request;
@@ -307,7 +317,7 @@ it('renders admin navigation for an admin in admin mode', function () {
         ->assertOk()
         ->assertSee('View as admin', escape: false)
         ->assertSee('Matches')
-        ->assertSee('Messages')
+        ->assertSee('Inbox')
         ->assertDontSee('My rifles')
         ->assertDontSee('Load tools');
 });
@@ -416,6 +426,198 @@ it('keeps match-director admin items limited to match management', function () {
         ->and($labels)->not->toContain('My rifles');
 });
 
+it('labels the shared messages page as "Inbox" in both views', function () {
+    // Admin view and shooter view route to the same page (communications.index);
+    // using two different labels for it ("Messages" vs "Inbox") made the ⌘K
+    // picker and the breadcrumbs inconsistent. One label everywhere.
+    $admin = staffUser('admin');
+
+    expect(sidebarLabels($admin, 'admin'))->toContain('Inbox')
+        ->and(sidebarLabels($admin, 'shooter'))->toContain('Inbox')
+        ->and(sidebarLabels($admin, 'admin'))->not->toContain('Messages');
+});
+
+it('hides My payouts from finance roles who already see every payout', function () {
+    // Admin, Exco and Owner see every MD payout via Finance → Payouts, so
+    // leaving "My payouts" in their menu was a second door to the same job.
+    foreach (['admin', 'exco', 'owner'] as $role) {
+        $user = staffUser($role);
+        $labels = sidebarLabels($user, 'admin');
+        expect($labels)->not->toContain('My payouts');
+    }
+});
+
+it('keeps My payouts for the match director who owns them', function () {
+    $md = staffUser('match_director');
+
+    expect(sidebarLabels($md, 'admin'))->toContain('My payouts');
+});
+
+it('labels the ExCo roster as Committee so it does not collide with federation Members', function () {
+    $exco = staffUser('exco');
+
+    $labels = sidebarLabels($exco, 'admin');
+
+    // The admin menu already has a Members group for federation memberships;
+    // the ExCo roster under the ExCo group is now labelled "Committee" so two
+    // menu items do not share the same word.
+    expect($labels)->toContain('Committee')
+        ->and($labels)->toContain('Memberships');
+});
+
+it('no longer surfaces the AI prompts reference as its own menu item', function () {
+    // The prompts page is still routed and still linked from the ExCo meetings
+    // index + import form; it was removed from the top-level menu because a
+    // reference page should not take a slot next to real workspaces.
+    $exco = staffUser('exco');
+
+    expect(sidebarLabels($exco, 'admin'))->not->toContain('AI prompts');
+});
+
+it('exposes developer-only Mail settings and Backups under Settings', function () {
+    $developer = staffUser('developer');
+    $owner = staffUser('owner');
+
+    expect(sidebarLabels($developer, 'admin'))->toContain('Mail settings')
+        ->and(sidebarLabels($developer, 'admin'))->toContain('Backups')
+        ->and(sidebarLabels($owner, 'admin'))->not->toContain('Backups');
+});
+
+it('surfaces the SASCOC report on the Reports hub for every role the route allows', function () {
+    // SASCOC no longer has its own menu item — Reports collapsed to the hub.
+    // The hub must therefore show the SASCOC card to every role the route
+    // allows (developer|exco|owner), or those roles lose their entry point.
+    foreach (['developer', 'exco', 'owner'] as $role) {
+        $user = staffUser($role);
+        $this->actingAs($user)
+            ->get(route('reports.index'))
+            ->assertOk()
+            ->assertSee('SASCOC Report');
+    }
+});
+
+it('forbids a match director from the venues admin page', function () {
+    // MDs enter venue details inline on the match creation form via the
+    // venue selector; the standalone Venues admin page is address-book
+    // maintenance for Admin, Owner, Exco and Developer only.
+    $md = staffUser('match_director');
+
+    $this->actingAs($md)
+        ->get(route('venues.index'))
+        ->assertForbidden();
+
+    $this->actingAs($md)
+        ->get(route('venues.create'))
+        ->assertForbidden();
+});
+
+it('shows Rules & documents in the admin top row for every admin role', function () {
+    // Previously only ExCo/Chair/Developer saw Rules & documents inside the
+    // ExCo group; Admin, Owner and Provincial had to flip to shooter view
+    // to read a policy. The hub now sits in the shared admin top-row next
+    // to Dashboard so every admin role reaches it in one click.
+    foreach (['developer', 'exco', 'chair', 'owner', 'admin', 'provincial_admin', 'iprf_selector', 'match_director'] as $role) {
+        $user = staffUser($role);
+        $labels = sidebarLabels($user, 'admin');
+        expect($labels)->toContain('Rules & documents');
+    }
+});
+
+it('does not duplicate Rules & documents for a shooter after the admin move', function () {
+    // The admin version is CONTEXT_ADMIN-only; the shooter still sees the
+    // item exactly once, inside the Federation group.
+    $member = staffUser('member');
+
+    $labels = sidebarLabels($member, 'shooter');
+    $occurrences = array_filter($labels, fn (string $l) => $l === 'Rules & documents');
+
+    expect(count($occurrences))->toBe(1);
+});
+
+it('collapses Finance from nine items to the operational seven', function () {
+    $owner = staffUser('owner');
+
+    $sections = SidebarMenu::sectionsFor($owner, 'admin');
+    $finance = collect($sections)->firstWhere('key', 'finance');
+    $labels = array_column($finance['items'], 'label');
+
+    // Fees and Sponsor tiers are setup — once-a-year knobs — and now live
+    // under Settings. Finance holds only the daily money workflow:
+    // Overview + the ledger + the two queues + sponsor roster.
+    expect($labels)->toBe(['Overview', 'Income', 'Expenses', 'Transactions', 'Refunds', 'Payouts', 'Sponsors']);
+});
+
+it('collapses Reports to the hub plus the provincial-admin shortcut', function () {
+    $owner = staffUser('owner');
+    $provincial = staffUser('provincial_admin');
+
+    $ownerReports = collect(SidebarMenu::sectionsFor($owner, 'admin'))->firstWhere('key', 'reports');
+    $provincialReports = collect(SidebarMenu::sectionsFor($provincial, 'admin'))->firstWhere('key', 'reports');
+
+    // Owner sees one entry — the hub — and reaches Participation, Selection,
+    // Sponsorship, Federation colours, Annual standings, Financial reports,
+    // SASCOC and MD cost surveys from there.
+    expect(array_column($ownerReports['items'], 'label'))->toBe(['Reports']);
+
+    // Provincial admin has no access to the other reports, so the hub
+    // would be a dead end for them. They keep a direct shortcut to the
+    // one list their role is permitted to open.
+    expect(array_column($provincialReports['items'], 'label'))->toBe(['Provincial members']);
+});
+
+it('moves setup items (Divisions, Qualification rules, Fees, Sponsor tiers) into Settings', function () {
+    $owner = staffUser('owner');
+
+    $sections = SidebarMenu::sectionsFor($owner, 'admin');
+    $settings = collect($sections)->firstWhere('key', 'settings');
+    $competition = collect($sections)->firstWhere('key', 'competition_admin');
+    $finance = collect($sections)->firstWhere('key', 'finance');
+
+    $settingsLabels = array_column($settings['items'], 'label');
+    $competitionLabels = array_column($competition['items'], 'label');
+    $financeLabels = array_column($finance['items'], 'label');
+
+    // Settings gained four setup lists — all definitional, once-a-year work.
+    expect($settingsLabels)->toContain('Membership fees')
+        ->and($settingsLabels)->toContain('Divisions')
+        ->and($settingsLabels)->toContain('Qualification rules')
+        ->and($settingsLabels)->toContain('Sponsor tiers');
+
+    // Competition dropped the two setup items that used to pad it.
+    expect($competitionLabels)->not->toContain('Divisions')
+        ->and($competitionLabels)->not->toContain('Qualification rules');
+
+    // Finance dropped the two setup items that used to pad it.
+    expect($financeLabels)->not->toContain('Membership fees')
+        ->and($financeLabels)->not->toContain('Sponsor tiers');
+});
+
+it('offers an MD Cost Surveys card on the hub so it is not orphaned', function () {
+    $owner = staffUser('owner');
+
+    $this->actingAs($owner)
+        ->get(route('reports.index'))
+        ->assertOk()
+        ->assertSee('MD Cost Surveys');
+});
+
+it('offers the signed-in 403 page a Sign out action, not a Return home link', function () {
+    // A signed-in user who hits 403 rarely wants the public marketing page
+    // (they are clearly inside the app). Dashboard stays primary; the
+    // secondary action is Sign out, not Return home. Force debug off so the
+    // Whoops page is not rendered in its place.
+    config(['app.debug' => false]);
+
+    $member = staffUser('member');
+
+    $this->actingAs($member)
+        ->get(route('matches.index')) // 403 for a plain member
+        ->assertForbidden()
+        ->assertSee('Go to dashboard')
+        ->assertSee('Sign out')
+        ->assertDontSee('Return home');
+});
+
 it('treats registrations as dual-purpose and does not auto-switch', function () {
     $admin = staffUser('admin');
 
@@ -483,11 +685,11 @@ it('caches per-user badge counts for 60 seconds', function () {
 
 it('does not raise the Score imports badge for historical failed imports', function () {
     $admin = staffUser('admin');
-    $province = \App\Models\Province::firstOrCreate(
+    $province = Province::firstOrCreate(
         ['abbreviation' => 'GP'],
         ['name' => 'Gauteng', 'display_order' => 1]
     );
-    $match = \App\Models\MatchEvent::create([
+    $match = MatchEvent::create([
         'name' => 'Score Import Fixture',
         'match_type' => 'PRS',
         'series_level' => 'provincial',
@@ -503,7 +705,7 @@ it('does not raise the Score imports badge for historical failed imports', funct
 
     // Three ancient failures (like the real server state) and nothing pending.
     foreach (range(1, 3) as $i) {
-        \DB::table('score_imports')->insert([
+        DB::table('score_imports')->insert([
             'match_id' => $match->id,
             'uploaded_by' => $admin->id,
             'original_filename' => "ancient-{$i}.csv",
@@ -521,7 +723,7 @@ it('does not raise the Score imports badge for historical failed imports', funct
     expect($scoreImports['badge'])->toBeNull();
 
     // A truly actionable pending import SHOULD light the badge.
-    \DB::table('score_imports')->insert([
+    DB::table('score_imports')->insert([
         'match_id' => $match->id,
         'uploaded_by' => $admin->id,
         'original_filename' => 'fresh.csv',
@@ -540,12 +742,12 @@ it('does not raise the Score imports badge for historical failed imports', funct
 
 it('does not raise the My registrations badge for past or completed matches', function () {
     $shooter = staffUser('member');
-    $province = \App\Models\Province::firstOrCreate(
+    $province = Province::firstOrCreate(
         ['abbreviation' => 'GP'],
         ['name' => 'Gauteng', 'display_order' => 1]
     );
 
-    $makeMatch = fn (string $name, string $date, string $status) => \App\Models\MatchEvent::create([
+    $makeMatch = fn (string $name, string $date, string $status) => MatchEvent::create([
         'name' => $name,
         'match_type' => 'PRS',
         'series_level' => 'provincial',
@@ -561,7 +763,7 @@ it('does not raise the My registrations badge for past or completed matches', fu
 
     // Past completed match the shooter never paid for — should NOT nag.
     $past = $makeMatch('Yesterday Memorial', now()->subDays(3)->toDateString(), 'completed');
-    \App\Models\MatchRegistration::create([
+    MatchRegistration::create([
         'match_id' => $past->id,
         'user_id' => $shooter->id,
         'shooter_name' => $shooter->name,
@@ -580,7 +782,7 @@ it('does not raise the My registrations badge for past or completed matches', fu
 
     // Future unpaid registration — this one SHOULD nag.
     $future = $makeMatch('Next Weekend Open', now()->addDays(7)->toDateString(), 'open');
-    \App\Models\MatchRegistration::create([
+    MatchRegistration::create([
         'match_id' => $future->id,
         'user_id' => $shooter->id,
         'shooter_name' => $shooter->name,
@@ -603,7 +805,7 @@ it('keeps the old SidebarNavigation API functional as a shim', function () {
 
     expect(SidebarNavigation::CONTEXT_ADMIN)->toBe('admin')
         ->and(SidebarNavigation::labelsFor($owner, 'admin'))
-            ->toEqual(SidebarMenu::labelsFor($owner, 'admin'));
+        ->toEqual(SidebarMenu::labelsFor($owner, 'admin'));
 });
 
 it('shares the pending-approvals badge cache across every admin', function () {

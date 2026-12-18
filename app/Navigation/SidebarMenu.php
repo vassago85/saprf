@@ -2,17 +2,17 @@
 
 namespace App\Navigation;
 
+use App\Enums\MatchPublishStatus;
 use App\Http\Controllers\ApprovalController;
 use App\Models\AnnouncementRecipient;
 use App\Models\ContactMessage;
 use App\Models\CreditRefundRequest;
-use App\Enums\MatchPublishStatus;
 use App\Models\MatchEvent;
 use App\Models\MatchRegistration;
-use App\Models\Membership;
 use App\Models\Payout;
 use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 
 /**
@@ -95,7 +95,7 @@ final class SidebarMenu
 
         $inbox = [
             'id' => 'communications',
-            'label' => 'Messages',
+            'label' => 'Inbox',
             'route' => 'communications.index',
             'icon' => 'inbox',
             'contexts' => [self::CONTEXT_ADMIN, self::CONTEXT_SHOOTER],
@@ -116,14 +116,27 @@ final class SidebarMenu
         ];
 
         return [
-            // ─── Shared: Dashboard
+            // ─── Shared: Dashboard (+ Rules & documents in admin view)
+            //
+            // Rules & documents sits here in admin mode so every admin role
+            // (Admin, Owner, Provincial, IPRF, Match director, Exco, Chair,
+            // Developer) can reach the policy / constitution / rulebooks
+            // hub without flipping to the shooter view. Shooters already
+            // see it inside their Federation group, so we do not duplicate
+            // it here for them.
             [
                 'key' => 'main',
                 'heading' => null,
                 'super_group' => null,
                 'contexts' => [self::CONTEXT_ADMIN, self::CONTEXT_SHOOTER],
                 'expandable' => false,
-                'items' => [$dashboard],
+                'items' => [
+                    $dashboard,
+                    array_merge($rulesAndDocuments, [
+                        'id' => 'documents-admin',
+                        'contexts' => [self::CONTEXT_ADMIN],
+                    ]),
+                ],
             ],
 
             // ─── Admin / Operations: Competition
@@ -188,12 +201,17 @@ final class SidebarMenu
                         'badge_color' => 'amber',
                     ],
                     [
+                        // Personal payout ledger. Admin, Exco and Owner see every
+                        // MD payout in Finance → Payouts already, so leaving "My
+                        // payouts" in their menu is a second door to the same job.
+                        // Keep it strictly for people who actually have payouts of
+                        // their own, plus developer for support.
                         'id' => 'my-payouts',
                         'label' => 'My payouts',
                         'route' => 'my-payouts.index',
                         'icon' => 'banknotes',
                         'contexts' => [self::CONTEXT_ADMIN],
-                        'roles' => ['developer', 'exco', 'owner', 'admin', 'match_director'],
+                        'roles' => ['developer', 'match_director'],
                         'current_route_is' => ['my-payouts.*'],
                     ],
                     [
@@ -224,24 +242,11 @@ final class SidebarMenu
                         'roles' => ['developer', 'exco', 'owner', 'admin'],
                         'current_route_is' => ['venues.*'],
                     ],
-                    [
-                        'id' => 'divisions',
-                        'label' => 'Divisions',
-                        'route' => 'divisions.index',
-                        'icon' => 'squares-2x2',
-                        'contexts' => [self::CONTEXT_ADMIN],
-                        'roles' => ['developer', 'exco', 'owner'],
-                        'current_route_is' => ['divisions.*'],
-                    ],
-                    [
-                        'id' => 'qualification-rules',
-                        'label' => 'Qualification rules',
-                        'route' => 'qualification-rules.index',
-                        'icon' => 'cog-6-tooth',
-                        'contexts' => [self::CONTEXT_ADMIN],
-                        'roles' => ['developer', 'exco', 'owner'],
-                        'current_route_is' => ['qualification-rules.*'],
-                    ],
+                    // Divisions and Qualification rules used to live here as
+                    // Competition items. They are definitional (set up once
+                    // a year by Owner/Exco/Developer) rather than daily
+                    // match work, so they now sit under Settings alongside
+                    // the other setup knobs (Fees, Sponsor tiers, etc.).
                 ],
             ],
 
@@ -407,7 +412,11 @@ final class SidebarMenu
                         'icon' => 'calendar-days',
                         'contexts' => [self::CONTEXT_ADMIN],
                         'roles' => ['developer', 'exco', 'chair'],
-                        'current_route_is' => ['exco.meetings.*'],
+                        // AI prompts is a reference page linked from the
+                        // meetings index and the import form — keep the
+                        // Meetings item highlighted when the user visits it
+                        // so the nav still shows where they are.
+                        'current_route_is' => ['exco.meetings.*', 'exco.prompts'],
                     ],
                     [
                         'id' => 'exco-actions',
@@ -447,28 +456,29 @@ final class SidebarMenu
                         'current_route_is' => ['exco.disciplinary.*'],
                     ],
                     [
+                        // "Committee" rather than "Members" — the admin menu
+                        // already has a top-level Members group for federation
+                        // memberships, and two menu items called "Members"
+                        // confuses the picker. This one is the ExCo roster.
                         'id' => 'exco-members',
-                        'label' => 'Members',
+                        'label' => 'Committee',
                         'route' => 'exco.members.index',
                         'icon' => 'users',
                         'contexts' => [self::CONTEXT_ADMIN],
                         'roles' => ['developer', 'exco', 'chair'],
                         'current_route_is' => ['exco.members.*'],
                     ],
-                    array_merge($rulesAndDocuments, [
-                        'id' => 'exco-documents',
-                        'contexts' => [self::CONTEXT_ADMIN],
-                        'roles' => ['developer', 'exco', 'chair'],
-                    ]),
-                    [
-                        'id' => 'exco-prompts',
-                        'label' => 'AI prompts',
-                        'route' => 'exco.prompts',
-                        'icon' => 'sparkles',
-                        'contexts' => [self::CONTEXT_ADMIN],
-                        'roles' => ['developer', 'exco', 'chair'],
-                        'current_route_is' => ['exco.prompts'],
-                    ],
+                    // Rules & documents now lives in the shared admin top-row
+                    // (next to Dashboard) so every admin role can reach it
+                    // without flipping to the shooter view. Keeping a second
+                    // copy inside ExCo would mean two menu items opening the
+                    // same page.
+                    // "AI prompts" lived here as a top-level menu item for a
+                    // reference page used in two workflows: importing a meeting
+                    // notice and generating minutes. Both of those pages link
+                    // to it directly (see exco/meetings/import + show), and
+                    // the meetings index now carries a quiet link too, so the
+                    // top-level menu entry was just adding weight.
                 ],
             ],
 
@@ -539,15 +549,6 @@ final class SidebarMenu
                         'badge_color' => 'amber',
                     ],
                     [
-                        'id' => 'fees',
-                        'label' => 'Membership fees',
-                        'route' => 'fees.index',
-                        'icon' => 'currency-dollar',
-                        'contexts' => [self::CONTEXT_ADMIN],
-                        'roles' => ['developer', 'exco', 'owner'],
-                        'current_route_is' => ['fees.*'],
-                    ],
-                    [
                         'id' => 'sponsors',
                         'label' => 'Sponsors',
                         'route' => 'sponsors.index',
@@ -556,15 +557,10 @@ final class SidebarMenu
                         'roles' => ['developer', 'exco', 'chair', 'owner', 'admin'],
                         'current_route_is' => ['sponsors.*'],
                     ],
-                    [
-                        'id' => 'sponsor-tiers',
-                        'label' => 'Sponsor tiers',
-                        'route' => 'sponsor-tiers.index',
-                        'icon' => 'tag',
-                        'contexts' => [self::CONTEXT_ADMIN],
-                        'roles' => ['developer', 'exco', 'owner'],
-                        'current_route_is' => ['sponsor-tiers.*'],
-                    ],
+                    // Membership fees and Sponsor tiers were here too; both
+                    // are set once a year by Owner/Exco/Developer rather
+                    // than touched on the daily money flow, so they moved
+                    // to Settings next to Divisions and Qualification rules.
                 ],
             ],
 
@@ -576,50 +572,30 @@ final class SidebarMenu
                 'contexts' => [self::CONTEXT_ADMIN],
                 'expandable' => true,
                 'items' => [
+                    // One entry: the hub. Previously every report had its own
+                    // sibling menu item alongside the hub — two doors per
+                    // report. The hub covers Sponsorship, Selection, Annual
+                    // standings, Federation colours, Participation, Financial
+                    // reports, SASCOC, Provincial members and MD cost
+                    // surveys, so a single entry is enough.
+                    //
+                    // Provincial admins skip the hub and get a direct link to
+                    // Provincial members — the only report their role is
+                    // permitted to open — so the collapsed menu does not hide
+                    // the one thing they came here for.
                     [
                         'id' => 'reports-hub',
-                        'label' => 'Reports hub',
+                        'label' => 'Reports',
                         'route' => 'reports.index',
                         'icon' => 'chart-bar',
                         'contexts' => [self::CONTEXT_ADMIN],
                         'roles' => ['developer', 'exco', 'owner', 'admin'],
-                        'current_route_is' => ['reports.index'],
-                    ],
-                    [
-                        'id' => 'reports-participation',
-                        'label' => 'Participation',
-                        'route' => 'reports.participation',
-                        'icon' => 'chart-bar-square',
-                        'contexts' => [self::CONTEXT_ADMIN],
-                        'roles' => ['developer', 'exco', 'owner', 'admin'],
-                        'current_route_is' => ['reports.participation'],
-                    ],
-                    [
-                        'id' => 'reports-selection',
-                        'label' => 'Selection',
-                        'route' => 'reports.selection',
-                        'icon' => 'flag',
-                        'contexts' => [self::CONTEXT_ADMIN],
-                        'roles' => ['developer', 'exco', 'owner', 'admin'],
-                        'current_route_is' => ['reports.selection'],
-                    ],
-                    [
-                        'id' => 'reports-sponsorship',
-                        'label' => 'Sponsorship',
-                        'route' => 'reports.sponsorship',
-                        'icon' => 'chart-pie',
-                        'contexts' => [self::CONTEXT_ADMIN],
-                        'roles' => ['developer', 'exco', 'owner', 'admin'],
-                        'current_route_is' => ['reports.sponsorship'],
-                    ],
-                    [
-                        'id' => 'md-cost-surveys',
-                        'label' => 'MD cost surveys',
-                        'route' => 'admin.md-cost-surveys.index',
-                        'icon' => 'clipboard-document-list',
-                        'contexts' => [self::CONTEXT_ADMIN],
-                        'roles' => ['developer', 'exco', 'owner', 'admin'],
-                        'current_route_is' => ['admin.md-cost-surveys.*'],
+                        'current_route_is' => [
+                            'reports.*',
+                            'admin.md-cost-surveys.*',
+                            'sascoc-report.*',
+                            'federation-colour-awards',
+                        ],
                     ],
                     [
                         'id' => 'provincial-members',
@@ -627,22 +603,19 @@ final class SidebarMenu
                         'route' => 'provincial-members.index',
                         'icon' => 'users',
                         'contexts' => [self::CONTEXT_ADMIN],
-                        'roles' => ['developer', 'exco', 'owner', 'admin', 'provincial_admin'],
+                        'roles' => ['provincial_admin'],
                         'current_route_is' => ['provincial-members.*'],
-                    ],
-                    [
-                        'id' => 'sascoc-report',
-                        'label' => 'SASCOC report',
-                        'route' => 'sascoc-report.index',
-                        'icon' => 'document-chart-bar',
-                        'contexts' => [self::CONTEXT_ADMIN],
-                        'roles' => ['exco', 'owner'],
-                        'current_route_is' => ['sascoc-report.*'],
                     ],
                 ],
             ],
 
             // ─── Admin / Governance: Settings
+            //
+            // Settings holds every site-wide knob plus the four setup lists
+            // (Divisions, Qualification rules, Membership fees, Sponsor tiers)
+            // that used to pad out Competition and Finance. They are touched
+            // once a year by Owner / Exco / Developer rather than during the
+            // daily competition or money flow, so they belong here.
             [
                 'key' => 'settings',
                 'heading' => 'Settings',
@@ -658,6 +631,42 @@ final class SidebarMenu
                         'contexts' => [self::CONTEXT_ADMIN],
                         'roles' => ['developer', 'exco', 'owner'],
                         'current_route_is' => ['site-settings.*'],
+                    ],
+                    [
+                        'id' => 'fees',
+                        'label' => 'Membership fees',
+                        'route' => 'fees.index',
+                        'icon' => 'currency-dollar',
+                        'contexts' => [self::CONTEXT_ADMIN],
+                        'roles' => ['developer', 'exco', 'owner'],
+                        'current_route_is' => ['fees.*'],
+                    ],
+                    [
+                        'id' => 'divisions',
+                        'label' => 'Divisions',
+                        'route' => 'divisions.index',
+                        'icon' => 'squares-2x2',
+                        'contexts' => [self::CONTEXT_ADMIN],
+                        'roles' => ['developer', 'exco', 'owner'],
+                        'current_route_is' => ['divisions.*'],
+                    ],
+                    [
+                        'id' => 'qualification-rules',
+                        'label' => 'Qualification rules',
+                        'route' => 'qualification-rules.index',
+                        'icon' => 'cog-6-tooth',
+                        'contexts' => [self::CONTEXT_ADMIN],
+                        'roles' => ['developer', 'exco', 'owner'],
+                        'current_route_is' => ['qualification-rules.*'],
+                    ],
+                    [
+                        'id' => 'sponsor-tiers',
+                        'label' => 'Sponsor tiers',
+                        'route' => 'sponsor-tiers.index',
+                        'icon' => 'tag',
+                        'contexts' => [self::CONTEXT_ADMIN],
+                        'roles' => ['developer', 'exco', 'owner'],
+                        'current_route_is' => ['sponsor-tiers.*'],
                     ],
                     [
                         'id' => 'audit-logs',
@@ -676,6 +685,29 @@ final class SidebarMenu
                         'contexts' => [self::CONTEXT_ADMIN],
                         'roles' => ['developer', 'exco', 'owner', 'admin'],
                         'current_route_is' => ['email-logs.*'],
+                    ],
+                    // Developer tools — Mail and Backups were URL-only until
+                    // now. Keeping them inside Settings puts them next to
+                    // the other site-wide knobs, where a developer would
+                    // expect to find them, rather than under a separate
+                    // top-level "Developer" group for two items.
+                    [
+                        'id' => 'developer-mail',
+                        'label' => 'Mail settings',
+                        'route' => 'developer.mail.index',
+                        'icon' => 'at-symbol',
+                        'contexts' => [self::CONTEXT_ADMIN],
+                        'roles' => ['developer'],
+                        'current_route_is' => ['developer.mail.*'],
+                    ],
+                    [
+                        'id' => 'developer-backups',
+                        'label' => 'Backups',
+                        'route' => 'developer.backups.index',
+                        'icon' => 'archive-box',
+                        'contexts' => [self::CONTEXT_ADMIN],
+                        'roles' => ['developer'],
+                        'current_route_is' => ['developer.backups.*'],
                     ],
                 ],
             ],
@@ -1166,7 +1198,7 @@ final class SidebarMenu
                 ->whereIn('registration_status', ['confirmed', 'waitlisted'])
                 ->whereNotIn('payment_status', ['paid', 'waived'])
                 ->whereHas('match', function ($q) {
-                    $q->whereDate('match_date', '>=', \Illuminate\Support\Carbon::today())
+                    $q->whereDate('match_date', '>=', Carbon::today())
                         ->whereNotIn('status', ['cancelled', 'completed']);
                 })
                 ->count(),
