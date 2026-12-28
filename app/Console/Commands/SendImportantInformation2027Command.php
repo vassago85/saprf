@@ -114,6 +114,8 @@ class SendImportantInformation2027Command extends Command
             $existing->refresh();
         }
 
+        $this->ensureOutboundDeliveriesForExistingRecipients($existing->fresh(), $resolver);
+
         $added = $this->addMissingEveryoneRecipients($existing->fresh(), $resolver);
         $pending = $this->pendingOutboundUserIds($existing->fresh());
         $toDispatch = $added->merge($pending)->unique()->values();
@@ -302,6 +304,37 @@ MD;
         DispatchAnnouncementJob::dispatch($announcement->id);
 
         return true;
+    }
+
+    /**
+     * A portal send can freeze recipients under a narrower deliver_via
+     * than this command enables. Existing members with a real inbox
+     * still need mail or push rows, without creating a second send for
+     * a channel that already left the queue.
+     */
+    private function ensureOutboundDeliveriesForExistingRecipients(Announcement $announcement, AudienceResolver $resolver): void
+    {
+        $eligible = $this->broadcastUserIds($announcement, $resolver);
+
+        if ($eligible->isEmpty()) {
+            return;
+        }
+
+        $recipients = $announcement->recipients()
+            ->whereIn('user_id', $eligible)
+            ->get();
+
+        foreach ($recipients as $recipient) {
+            $this->seedDeliveryRow($recipient, DeliveryChannel::Database, markSent: true);
+
+            if ($announcement->deliversVia(DeliveryChannel::Mail)) {
+                $this->seedDeliveryRow($recipient, DeliveryChannel::Mail);
+            }
+
+            if ($announcement->deliversVia(DeliveryChannel::WebPush)) {
+                $this->seedDeliveryRow($recipient, DeliveryChannel::WebPush);
+            }
+        }
     }
 
     /**

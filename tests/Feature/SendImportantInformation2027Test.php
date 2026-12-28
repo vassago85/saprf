@@ -772,6 +772,63 @@ it('resumes the original fan-out when mail was frozen but never dispatched', fun
     Notification::assertSentTo($active, FederationAnnouncementNotification::class);
 });
 
+it('emails original recipients when a portal-first send froze only in-app delivery', function () {
+    seedRoles();
+    Notification::fake();
+
+    $chair = User::factory()->create();
+    $chair->assignRole('chair');
+
+    $active = User::factory()->create();
+    giveActiveMembership($active);
+
+    $announcement = Announcement::create([
+        'title' => SendImportantInformation2027Command::NOTICE_TITLE,
+        'body' => 'Dear Shooters',
+        'category' => AnnouncementCategory::Announcement,
+        'retention' => AnnouncementRetention::Permanent,
+        'priority' => AnnouncementPriority::High,
+        'requires_acknowledgement' => false,
+        'deliver_via' => [
+            DeliveryChannel::Database->value,
+        ],
+        'status' => AnnouncementStatus::Sending,
+        'created_by' => $chair->id,
+    ]);
+    $announcement->audiences()->create([
+        'type' => AudienceType::ActiveMembers,
+        'mode' => AudienceMode::Include,
+        'value' => [],
+    ]);
+
+    app(AnnouncementPublisher::class)->freezeRecipients($announcement);
+
+    $recipient = AnnouncementRecipient::query()
+        ->where('announcement_id', $announcement->id)
+        ->where('user_id', $active->id)
+        ->firstOrFail();
+
+    expect($announcement->fresh()->status)->toBe(AnnouncementStatus::Sent)
+        ->and(AnnouncementDelivery::query()
+            ->where('announcement_recipient_id', $recipient->id)
+            ->where('channel', DeliveryChannel::Mail)
+            ->exists())->toBeFalse();
+
+    $this->artisan('saprf:send-important-information-2027', ['--force' => true])
+        ->assertSuccessful();
+
+    expect(AnnouncementDelivery::query()
+        ->where('announcement_recipient_id', $recipient->id)
+        ->where('channel', DeliveryChannel::Mail)
+        ->exists())->toBeTrue()
+        ->and(AnnouncementDelivery::query()
+            ->where('announcement_recipient_id', $recipient->id)
+            ->where('channel', DeliveryChannel::WebPush)
+            ->exists())->toBeTrue();
+
+    Notification::assertSentTo($active, FederationAnnouncementNotification::class);
+});
+
 it('does not let a late audience resolve add placeholder recipients after the 2027 send', function () {
     seedRoles();
     Notification::fake();
