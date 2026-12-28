@@ -20,6 +20,9 @@ use App\Notifications\Channels\WebPushChannel;
 use App\Notifications\FederationAnnouncementNotification;
 use App\Services\Announcements\AnnouncementPublisher;
 use App\Services\SettingsService;
+use Illuminate\Bus\Dispatcher;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Notification;
 
 it('emails every member the formatted 2027 Chairman notice once, including lapsed accounts and free members', function () {
@@ -346,6 +349,82 @@ it('resumes queued gap-fill mail when a previous run added recipients but did no
         'channel' => DeliveryChannel::WebPush,
         'status' => DeliveryStatus::Queued,
     ]);
+
+    $this->artisan('saprf:send-important-information-2027', ['--force' => true])
+        ->assertSuccessful()
+        ->expectsOutputToContain('Resumed queued mail');
+
+    Notification::assertSentTo($free, FederationAnnouncementNotification::class);
+});
+
+it('resumes gap-fill mail after a run committed recipients but did not dispatch chunk jobs', function () {
+    seedRoles();
+    Notification::fake();
+
+    $chair = User::factory()->create();
+    $chair->assignRole('chair');
+
+    $active = User::factory()->create();
+    giveActiveMembership($active);
+
+    $free = User::factory()->create();
+    Membership::create([
+        'user_id' => $free->id,
+        'saprf_number' => 'F-RETRY-INTERRUPT',
+        'membership_type' => 'free',
+        'status' => 'active',
+        'payment_status' => 'paid',
+        'start_date' => now()->toDateString(),
+        'expiry_date' => now()->addYear()->toDateString(),
+    ]);
+
+    $announcement = Announcement::create([
+        'title' => SendImportantInformation2027Command::NOTICE_TITLE,
+        'body' => 'Dear Shooters',
+        'category' => AnnouncementCategory::Announcement,
+        'retention' => AnnouncementRetention::Permanent,
+        'priority' => AnnouncementPriority::High,
+        'requires_acknowledgement' => false,
+        'deliver_via' => [
+            DeliveryChannel::Database->value,
+            DeliveryChannel::Mail->value,
+            DeliveryChannel::WebPush->value,
+        ],
+        'status' => AnnouncementStatus::Draft,
+        'created_by' => $chair->id,
+    ]);
+
+    $announcement->audiences()->create([
+        'type' => AudienceType::ActiveMembers,
+        'mode' => AudienceMode::Include,
+        'value' => [],
+    ]);
+
+    app(AnnouncementPublisher::class)->sendNow($announcement);
+    $announcement->refresh();
+
+    Bus::fake([SendAnnouncementChunkJob::class]);
+
+    $this->artisan('saprf:send-important-information-2027', ['--force' => true])
+        ->assertSuccessful();
+
+    $recipient = AnnouncementRecipient::query()
+        ->where('announcement_id', $announcement->id)
+        ->where('user_id', $free->id)
+        ->firstOrFail();
+
+    $mail = AnnouncementDelivery::query()
+        ->where('announcement_recipient_id', $recipient->id)
+        ->where('channel', DeliveryChannel::Mail)
+        ->firstOrFail();
+
+    expect($recipient->created_at->gt($announcement->fresh()->sent_at))->toBeTrue()
+        ->and($mail->status)->toBe(DeliveryStatus::Queued);
+
+    Notification::assertNotSentTo($free, FederationAnnouncementNotification::class);
+
+    Facade::clearResolvedInstance(Dispatcher::class);
+    Bus::swap(new Dispatcher(app()));
 
     $this->artisan('saprf:send-important-information-2027', ['--force' => true])
         ->assertSuccessful()

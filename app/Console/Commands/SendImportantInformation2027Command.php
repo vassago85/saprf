@@ -399,8 +399,14 @@ MD;
     {
         $stamp = now();
 
-        if ($announcement->sent_at && $stamp->lte($announcement->sent_at)) {
-            $stamp = $announcement->sent_at->copy()->addSecond();
+        // Timestamp columns store whole seconds. A gap-fill in the same
+        // second as sent_at would otherwise look like an original recipient,
+        // and a retry would skip mail that is still queued.
+        if ($announcement->sent_at) {
+            $minimum = $announcement->sent_at->copy()->addSecond();
+            if ($stamp->lt($minimum)) {
+                $stamp = $minimum;
+            }
         }
 
         $recipient->forceFill([
