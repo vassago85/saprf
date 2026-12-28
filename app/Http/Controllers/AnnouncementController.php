@@ -667,7 +667,7 @@ class AnnouncementController extends Controller
                 ->where('announcement_recipients.announcement_id', $announcement->id)
                 ->where('announcement_deliveries.channel', $channel->value)
                 ->selectRaw('SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) AS sent', [DeliveryStatus::Sent->value])
-                ->selectRaw('SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) AS queued', [DeliveryStatus::Queued->value])
+                ->selectRaw('SUM(CASE WHEN status IN (?,?) THEN 1 ELSE 0 END) AS queued', [DeliveryStatus::Queued->value, DeliveryStatus::Sending->value])
                 ->selectRaw('SUM(CASE WHEN status IN (?,?) THEN 1 ELSE 0 END) AS failed', [DeliveryStatus::Failed->value, DeliveryStatus::Bounced->value])
                 ->first();
 

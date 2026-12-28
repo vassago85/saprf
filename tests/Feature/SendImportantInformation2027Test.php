@@ -278,6 +278,207 @@ it('refuses to gap-fill a retracted 2027 notice', function () {
         ->and($announcement->fresh()->recipients()->where('user_id', $free->id)->exists())->toBeFalse();
 });
 
+it('resumes original queued mail when the first send froze recipients but never dispatched', function () {
+    seedRoles();
+    Notification::fake();
+
+    $chair = User::factory()->create();
+    $chair->assignRole('chair');
+
+    $active = User::factory()->create();
+    giveActiveMembership($active);
+
+    $announcement = Announcement::create([
+        'title' => SendImportantInformation2027Command::NOTICE_TITLE,
+        'body' => SendImportantInformation2027Command::formattedBody(),
+        'category' => AnnouncementCategory::Announcement,
+        'retention' => AnnouncementRetention::Permanent,
+        'priority' => AnnouncementPriority::High,
+        'requires_acknowledgement' => false,
+        'deliver_via' => [
+            DeliveryChannel::Database->value,
+            DeliveryChannel::Mail->value,
+            DeliveryChannel::WebPush->value,
+        ],
+        'status' => AnnouncementStatus::Sent,
+        'created_by' => $chair->id,
+        'published_at' => now(),
+        'sent_at' => now(),
+        'recipient_count' => 1,
+    ]);
+
+    $announcement->audiences()->create([
+        'type' => AudienceType::All,
+        'mode' => AudienceMode::Include,
+        'value' => [],
+    ]);
+    $announcement->audiences()->create([
+        'type' => AudienceType::MembershipType,
+        'mode' => AudienceMode::Include,
+        'value' => ['membership_type' => 'free'],
+    ]);
+
+    $recipient = AnnouncementRecipient::create([
+        'announcement_id' => $announcement->id,
+        'user_id' => $active->id,
+    ]);
+    AnnouncementDelivery::create([
+        'announcement_recipient_id' => $recipient->id,
+        'channel' => DeliveryChannel::Database,
+        'status' => DeliveryStatus::Sent,
+        'sent_at' => now(),
+    ]);
+    AnnouncementDelivery::create([
+        'announcement_recipient_id' => $recipient->id,
+        'channel' => DeliveryChannel::Mail,
+        'status' => DeliveryStatus::Queued,
+    ]);
+    AnnouncementDelivery::create([
+        'announcement_recipient_id' => $recipient->id,
+        'channel' => DeliveryChannel::WebPush,
+        'status' => DeliveryStatus::Queued,
+    ]);
+
+    $this->artisan('saprf:send-important-information-2027', ['--force' => true])
+        ->assertSuccessful()
+        ->expectsOutputToContain('Resumed queued mail');
+
+    Notification::assertSentTo($active, FederationAnnouncementNotification::class);
+});
+
+it('emails missing members even when the portal send has frozen recipients but not dispatched yet', function () {
+    seedRoles();
+    Notification::fake();
+
+    $chair = User::factory()->create();
+    $chair->assignRole('chair');
+
+    $active = User::factory()->create();
+    giveActiveMembership($active);
+
+    $free = User::factory()->create();
+    Membership::create([
+        'user_id' => $free->id,
+        'saprf_number' => 'F-WINDOW',
+        'membership_type' => 'free',
+        'status' => 'active',
+        'payment_status' => 'paid',
+        'start_date' => now()->toDateString(),
+        'expiry_date' => now()->addYear()->toDateString(),
+    ]);
+
+    $announcement = Announcement::create([
+        'title' => SendImportantInformation2027Command::NOTICE_TITLE,
+        'body' => 'Dear Shooters',
+        'category' => AnnouncementCategory::Announcement,
+        'retention' => AnnouncementRetention::Permanent,
+        'priority' => AnnouncementPriority::High,
+        'requires_acknowledgement' => false,
+        'deliver_via' => [
+            DeliveryChannel::Database->value,
+            DeliveryChannel::Mail->value,
+            DeliveryChannel::WebPush->value,
+        ],
+        'status' => AnnouncementStatus::Sending,
+        'created_by' => $chair->id,
+        'published_at' => now(),
+    ]);
+
+    $announcement->audiences()->create([
+        'type' => AudienceType::ActiveMembers,
+        'mode' => AudienceMode::Include,
+        'value' => [],
+    ]);
+
+    app(AnnouncementPublisher::class)->freezeRecipients($announcement);
+
+    expect($announcement->fresh()->status)->toBe(AnnouncementStatus::Sent)
+        ->and($announcement->fresh()->recipients()->where('user_id', $free->id)->exists())->toBeFalse();
+
+    $this->artisan('saprf:send-important-information-2027', ['--force' => true])
+        ->assertSuccessful();
+
+    Notification::assertSentTo($active, FederationAnnouncementNotification::class);
+    Notification::assertSentTo($free, FederationAnnouncementNotification::class);
+    Notification::assertSentToTimes($active, FederationAnnouncementNotification::class, 1);
+    Notification::assertSentToTimes($free, FederationAnnouncementNotification::class, 1);
+});
+
+it('resumes original mail that is still queued after part of the fan-out finished', function () {
+    seedRoles();
+    Notification::fake();
+
+    $chair = User::factory()->create();
+    $chair->assignRole('chair');
+
+    $mailed = User::factory()->create();
+    giveActiveMembership($mailed);
+
+    $waiting = User::factory()->create();
+    giveActiveMembership($waiting);
+
+    $announcement = Announcement::create([
+        'title' => SendImportantInformation2027Command::NOTICE_TITLE,
+        'body' => SendImportantInformation2027Command::formattedBody(),
+        'category' => AnnouncementCategory::Announcement,
+        'retention' => AnnouncementRetention::Permanent,
+        'priority' => AnnouncementPriority::High,
+        'requires_acknowledgement' => false,
+        'deliver_via' => [
+            DeliveryChannel::Database->value,
+            DeliveryChannel::Mail->value,
+            DeliveryChannel::WebPush->value,
+        ],
+        'status' => AnnouncementStatus::Sent,
+        'created_by' => $chair->id,
+        'published_at' => now(),
+        'sent_at' => now(),
+        'recipient_count' => 2,
+    ]);
+
+    $announcement->audiences()->create([
+        'type' => AudienceType::All,
+        'mode' => AudienceMode::Include,
+        'value' => [],
+    ]);
+    $announcement->audiences()->create([
+        'type' => AudienceType::MembershipType,
+        'mode' => AudienceMode::Include,
+        'value' => ['membership_type' => 'free'],
+    ]);
+
+    foreach ([$mailed, $waiting] as $user) {
+        $recipient = AnnouncementRecipient::create([
+            'announcement_id' => $announcement->id,
+            'user_id' => $user->id,
+        ]);
+        AnnouncementDelivery::create([
+            'announcement_recipient_id' => $recipient->id,
+            'channel' => DeliveryChannel::Database,
+            'status' => DeliveryStatus::Sent,
+            'sent_at' => now(),
+        ]);
+        AnnouncementDelivery::create([
+            'announcement_recipient_id' => $recipient->id,
+            'channel' => DeliveryChannel::Mail,
+            'status' => $user->is($mailed) ? DeliveryStatus::Sent : DeliveryStatus::Queued,
+            'sent_at' => $user->is($mailed) ? now() : null,
+        ]);
+        AnnouncementDelivery::create([
+            'announcement_recipient_id' => $recipient->id,
+            'channel' => DeliveryChannel::WebPush,
+            'status' => $user->is($mailed) ? DeliveryStatus::Failed : DeliveryStatus::Queued,
+        ]);
+    }
+
+    $this->artisan('saprf:send-important-information-2027', ['--force' => true])
+        ->assertSuccessful()
+        ->expectsOutputToContain('Resumed queued mail');
+
+    Notification::assertSentTo($waiting, FederationAnnouncementNotification::class);
+    Notification::assertNotSentTo($mailed, FederationAnnouncementNotification::class);
+});
+
 it('resumes queued gap-fill mail when a previous run added recipients but did not dispatch', function () {
     seedRoles();
     Notification::fake();
@@ -418,8 +619,7 @@ it('resumes gap-fill mail after a run committed recipients but did not dispatch 
         ->where('channel', DeliveryChannel::Mail)
         ->firstOrFail();
 
-    expect($recipient->created_at->gt($announcement->fresh()->sent_at))->toBeTrue()
-        ->and($mail->status)->toBe(DeliveryStatus::Queued);
+    expect($mail->status)->toBe(DeliveryStatus::Queued);
 
     Notification::assertNotSentTo($free, FederationAnnouncementNotification::class);
 
@@ -471,6 +671,24 @@ it('does not send a chunk job twice for a delivery that already left the queue',
     $job->handle(app(SettingsService::class), app(WebPushChannel::class));
 
     Notification::assertSentToTimes($member, FederationAnnouncementNotification::class, 1);
+
+    $delivery = AnnouncementDelivery::query()
+        ->join('announcement_recipients', 'announcement_recipients.id', '=', 'announcement_deliveries.announcement_recipient_id')
+        ->where('announcement_recipients.announcement_id', $announcement->id)
+        ->where('announcement_recipients.user_id', $member->id)
+        ->where('announcement_deliveries.channel', DeliveryChannel::Mail)
+        ->select('announcement_deliveries.*')
+        ->firstOrFail();
+
+    AnnouncementDelivery::query()->whereKey($delivery->id)->update([
+        'status' => DeliveryStatus::Sending->value,
+        'updated_at' => now()->subMinutes(SendAnnouncementChunkJob::STALE_CLAIM_MINUTES + 1),
+        'sent_at' => null,
+    ]);
+
+    $job->handle(app(SettingsService::class), app(WebPushChannel::class));
+
+    Notification::assertSentToTimes($member, FederationAnnouncementNotification::class, 2);
 });
 
 it('resumes a 2027 send that stopped while the notice was still sending', function () {

@@ -313,7 +313,7 @@
                                                 $class = match ($s) {
                                                     'sent' => 'text-emerald-700',
                                                     'delivered' => 'text-emerald-700',
-                                                    'queued' => 'text-stone-400',
+                                                    'queued', 'sending' => 'text-stone-400',
                                                     'failed', 'bounced' => 'text-red-700',
                                                     default => 'text-stone-300',
                                                 };

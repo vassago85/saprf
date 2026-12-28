@@ -41,6 +41,12 @@ class SendAnnouncementChunkJob implements ShouldQueue
     public int $backoff = 60;
 
     /**
+     * A claimed row whose worker died stays `sending`. After this many
+     * minutes a later chunk may reclaim it and finish the send.
+     */
+    public const STALE_CLAIM_MINUTES = 2;
+
+    /**
      * @param  array<int, int>  $userIds
      */
     public function __construct(
@@ -77,7 +83,7 @@ class SendAnnouncementChunkJob implements ShouldQueue
                 continue;
             }
 
-            if ($delivery->status !== DeliveryStatus::Queued) {
+            if (! $this->claimDelivery($delivery)) {
                 continue;
             }
 
@@ -114,6 +120,43 @@ class SendAnnouncementChunkJob implements ShouldQueue
             ->where('announcement_deliveries.channel', $channel->value)
             ->select('announcement_deliveries.*')
             ->first();
+    }
+
+    /**
+     * Take exclusive ownership of a waiting delivery. A second chunk
+     * for the same row loses the compare-and-swap and skips the send.
+     */
+    private function claimDelivery(AnnouncementDelivery $delivery): bool
+    {
+        $claimed = AnnouncementDelivery::query()
+            ->whereKey($delivery->id)
+            ->where('status', DeliveryStatus::Queued)
+            ->update([
+                'status' => DeliveryStatus::Sending,
+                'updated_at' => now(),
+            ]);
+
+        if ($claimed === 1) {
+            $delivery->refresh();
+
+            return true;
+        }
+
+        $reclaimed = AnnouncementDelivery::query()
+            ->whereKey($delivery->id)
+            ->where('status', DeliveryStatus::Sending)
+            ->where('updated_at', '<=', now()->subMinutes(self::STALE_CLAIM_MINUTES))
+            ->update([
+                'updated_at' => now(),
+            ]);
+
+        if ($reclaimed === 1) {
+            $delivery->refresh();
+
+            return true;
+        }
+
+        return false;
     }
 
     private function sendMail(User $user, Announcement $announcement, AnnouncementDelivery $delivery, bool $mailEnabled): void

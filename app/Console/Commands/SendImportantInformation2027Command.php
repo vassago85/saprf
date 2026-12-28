@@ -35,9 +35,11 @@ use Illuminate\Support\Facades\DB;
  * have a recipient row from the portal send stay on that list.
  *
  * If the portal already published "Important information - 2027",
- * this command keeps that row, formats the body, and emails only
- * the members who were not on the original recipient list. It does
- * not re-mail anyone who already has a recipient row.
+ * this command keeps that row, formats the body, and emails members
+ * who were not on the original recipient list. It also resumes any
+ * mail or push delivery that is still waiting, including an original
+ * send that froze recipients and never handed them to the queue.
+ * Anyone whose delivery already left the queue is not mailed again.
  *
  * Idempotent by stable title. Do not wire this into the Docker
  * entrypoint — run it once after the image that contains this
@@ -109,22 +111,12 @@ class SendImportantInformation2027Command extends Command
             return self::SUCCESS;
         }
 
-        $resumedOriginalFanOut = false;
-        if ($this->originalFanOutStillQueued($existing)) {
-            DispatchAnnouncementJob::dispatch($existing->id);
-            $resumedOriginalFanOut = true;
-        }
-
         $added = $this->addMissingEveryoneRecipients($existing->fresh(), $resolver);
-        $pending = $this->pendingGapFillUserIds($existing->fresh());
+        $pending = $this->pendingOutboundUserIds($existing->fresh());
         $toDispatch = $added->merge($pending)->unique()->values();
 
         if ($toDispatch->isEmpty()) {
-            if ($resumedOriginalFanOut) {
-                $this->info("Resumed queued mail for \"{$existing->title}\" (#{$existing->id}).");
-            } else {
-                $this->info("Already {$existing->status->value}: \"{$existing->title}\" (#{$existing->id}). Every available member, including free members, is already on the recipient list. Body formatted. Nothing re-mailed.");
-            }
+            $this->info("Already {$existing->status->value}: \"{$existing->title}\" (#{$existing->id}). Every available member, including free members, is already on the recipient list. Body formatted. Nothing re-mailed.");
 
             return self::SUCCESS;
         }
@@ -289,40 +281,6 @@ MD;
     }
 
     /**
-     * The portal marks a notice Sent as soon as recipients are frozen,
-     * before the original dispatcher has queued the chunk jobs. Gap-fill
-     * in that window would let both dispatchers enqueue the new members.
-     */
-    private function originalFanOutStillQueued(Announcement $announcement): bool
-    {
-        if (! $announcement->sent_at) {
-            return false;
-        }
-
-        $originalRecipientIds = $announcement->recipients()
-            ->where('created_at', '<=', $announcement->sent_at)
-            ->pluck('id');
-
-        if ($originalRecipientIds->isEmpty()) {
-            return false;
-        }
-
-        $originalMailStillQueued = AnnouncementDelivery::query()
-            ->whereIn('announcement_recipient_id', $originalRecipientIds)
-            ->whereIn('channel', [DeliveryChannel::Mail, DeliveryChannel::WebPush])
-            ->where('status', DeliveryStatus::Queued)
-            ->exists();
-
-        $originalMailAlreadyMoved = AnnouncementDelivery::query()
-            ->whereIn('announcement_recipient_id', $originalRecipientIds)
-            ->whereIn('channel', [DeliveryChannel::Mail, DeliveryChannel::WebPush])
-            ->where('status', '!=', DeliveryStatus::Queued)
-            ->exists();
-
-        return $originalMailStillQueued && ! $originalMailAlreadyMoved;
-    }
-
-    /**
      * Add members who belong on the broadcast list but were not frozen
      * when the portal send ran. That list is Everyone plus free
      * members with a real inbox. Existing recipient rows stay
@@ -347,10 +305,6 @@ MD;
                     'user_id' => $userId,
                 ]);
 
-                if ($recipient->wasRecentlyCreated) {
-                    $this->stampGapFillRecipient($recipient, $announcement);
-                }
-
                 $this->seedDeliveryRow($recipient, DeliveryChannel::Database, markSent: true);
 
                 if ($announcement->deliversVia(DeliveryChannel::Mail)) {
@@ -371,48 +325,23 @@ MD;
     }
 
     /**
-     * Recipients added after the original send keep a created_at later
-     * than sent_at, so a retry can find queued gap-fill mail without
-     * re-dispatching the original fan-out.
+     * Recipient rows alone do not mean the mail went out. A retry
+     * resumes every member whose mail or push is still waiting,
+     * including the original fan-out if that dispatcher never ran.
      *
      * @return Collection<int, int>
      */
-    private function pendingGapFillUserIds(Announcement $announcement): Collection
+    private function pendingOutboundUserIds(Announcement $announcement): Collection
     {
-        if (! $announcement->sent_at) {
-            return collect();
-        }
-
         return AnnouncementRecipient::query()
             ->where('announcement_id', $announcement->id)
-            ->where('created_at', '>', $announcement->sent_at)
             ->whereHas('deliveries', function ($query) {
                 $query->whereIn('channel', [DeliveryChannel::Mail, DeliveryChannel::WebPush])
-                    ->where('status', DeliveryStatus::Queued);
+                    ->whereIn('status', [DeliveryStatus::Queued, DeliveryStatus::Sending]);
             })
             ->pluck('user_id')
             ->map(fn ($id) => (int) $id)
             ->values();
-    }
-
-    private function stampGapFillRecipient(AnnouncementRecipient $recipient, Announcement $announcement): void
-    {
-        $stamp = now();
-
-        // Timestamp columns store whole seconds. A gap-fill in the same
-        // second as sent_at would otherwise look like an original recipient,
-        // and a retry would skip mail that is still queued.
-        if ($announcement->sent_at) {
-            $minimum = $announcement->sent_at->copy()->addSecond();
-            if ($stamp->lt($minimum)) {
-                $stamp = $minimum;
-            }
-        }
-
-        $recipient->forceFill([
-            'created_at' => $stamp,
-            'updated_at' => $stamp,
-        ])->save();
     }
 
     /**
