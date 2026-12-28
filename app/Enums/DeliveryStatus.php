@@ -9,6 +9,8 @@ namespace App\Enums;
  * `failed` / `bounced` if the channel reports back an error.
  *
  *   queued    → row created, waiting for the channel job to run
+ *   sending   → a chunk job claimed the row and is handing it to the
+ *               channel; a second job must not send the same row
  *   sent      → channel handler ran without throwing (mail dispatched
  *               to Mailgun, push endpoint accepted the payload, DB row
  *               inserted for in-app)
@@ -21,6 +23,7 @@ namespace App\Enums;
 enum DeliveryStatus: string
 {
     case Queued = 'queued';
+    case Sending = 'sending';
     case Sent = 'sent';
     case Delivered = 'delivered';
     case Failed = 'failed';
@@ -30,6 +33,7 @@ enum DeliveryStatus: string
     {
         return match ($this) {
             self::Queued => 'Queued',
+            self::Sending => 'Sending',
             self::Sent => 'Sent',
             self::Delivered => 'Delivered',
             self::Failed => 'Failed',

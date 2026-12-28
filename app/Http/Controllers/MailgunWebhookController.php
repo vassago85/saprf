@@ -179,7 +179,7 @@ class MailgunWebhookController extends Controller
             // Only advance forward. If the row is already Bounced from an
             // earlier failed event, don't overwrite that with "delivered"
             // just because Mailgun buffered a stale ack.
-            if (in_array($delivery->status, [DeliveryStatus::Sent, DeliveryStatus::Queued], true)) {
+            if (in_array($delivery->status, [DeliveryStatus::Sent, DeliveryStatus::Queued, DeliveryStatus::Sending], true)) {
                 $delivery->forceFill([
                     'status' => DeliveryStatus::Delivered,
                     'sent_at' => $delivery->sent_at ?? now(),

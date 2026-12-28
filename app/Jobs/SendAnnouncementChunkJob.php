@@ -7,7 +7,6 @@ use App\Enums\DeliveryChannel;
 use App\Enums\DeliveryStatus;
 use App\Models\Announcement;
 use App\Models\AnnouncementDelivery;
-use App\Models\NotificationPreference;
 use App\Models\User;
 use App\Notifications\Channels\WebPushChannel;
 use App\Notifications\FederationAnnouncementNotification;
@@ -42,6 +41,12 @@ class SendAnnouncementChunkJob implements ShouldQueue
     public int $backoff = 60;
 
     /**
+     * A claimed row whose worker died stays `sending`. After this many
+     * minutes a later chunk may reclaim it and finish the send.
+     */
+    public const STALE_CLAIM_MINUTES = 2;
+
+    /**
      * @param  array<int, int>  $userIds
      */
     public function __construct(
@@ -56,6 +61,7 @@ class SendAnnouncementChunkJob implements ShouldQueue
 
         if (! $announcement) {
             Log::warning('SendAnnouncementChunkJob: announcement gone', ['id' => $this->announcementId]);
+
             return;
         }
 
@@ -77,8 +83,13 @@ class SendAnnouncementChunkJob implements ShouldQueue
                 continue;
             }
 
+            if (! $this->claimDelivery($delivery)) {
+                continue;
+            }
+
             if (! $user) {
                 $delivery->markFailed('User not found at send time.');
+
                 continue;
             }
 
@@ -111,6 +122,43 @@ class SendAnnouncementChunkJob implements ShouldQueue
             ->first();
     }
 
+    /**
+     * Take exclusive ownership of a waiting delivery. A second chunk
+     * for the same row loses the compare-and-swap and skips the send.
+     */
+    private function claimDelivery(AnnouncementDelivery $delivery): bool
+    {
+        $claimed = AnnouncementDelivery::query()
+            ->whereKey($delivery->id)
+            ->where('status', DeliveryStatus::Queued)
+            ->update([
+                'status' => DeliveryStatus::Sending,
+                'updated_at' => now(),
+            ]);
+
+        if ($claimed === 1) {
+            $delivery->refresh();
+
+            return true;
+        }
+
+        $reclaimed = AnnouncementDelivery::query()
+            ->whereKey($delivery->id)
+            ->where('status', DeliveryStatus::Sending)
+            ->where('updated_at', '<=', now()->subMinutes(self::STALE_CLAIM_MINUTES))
+            ->update([
+                'updated_at' => now(),
+            ]);
+
+        if ($reclaimed === 1) {
+            $delivery->refresh();
+
+            return true;
+        }
+
+        return false;
+    }
+
     private function sendMail(User $user, Announcement $announcement, AnnouncementDelivery $delivery, bool $mailEnabled): void
     {
         if (! $mailEnabled) {
@@ -118,16 +166,19 @@ class SendAnnouncementChunkJob implements ShouldQueue
             // captured on the announcement so we know whether this bit
             // matters (Policy change / Urgent bypass the kill switch).
             $delivery->markFailed('Mail suppressed by notifications_enabled=false');
+
             return;
         }
 
         if (! $this->userWantsMailFor($user, $announcement->category)) {
             $delivery->markFailed('Recipient muted this category');
+
             return;
         }
 
         if (empty($user->email)) {
             $delivery->markFailed('Recipient has no deliverable email address');
+
             return;
         }
 
@@ -139,10 +190,12 @@ class SendAnnouncementChunkJob implements ShouldQueue
         if (! $announcement->category->isMandatory()) {
             if ($user->email_bounced_at !== null) {
                 $delivery->markFailed('Email address hard-bounced previously; skipped', DeliveryStatus::Bounced);
+
                 return;
             }
             if ($user->email_complained_at !== null) {
                 $delivery->markFailed('Recipient marked previous SAPRF mail as spam; skipped', DeliveryStatus::Bounced);
+
                 return;
             }
         }
@@ -159,6 +212,7 @@ class SendAnnouncementChunkJob implements ShouldQueue
     {
         if (! $this->userWantsPushFor($user, $announcement->category)) {
             $delivery->markFailed('Recipient muted push for this category');
+
             return;
         }
 
@@ -166,11 +220,13 @@ class SendAnnouncementChunkJob implements ShouldQueue
 
         if ($result['sent'] > 0) {
             $delivery->markSent();
+
             return;
         }
 
         if ($result['pruned'] > 0 && $result['sent'] === 0) {
             $delivery->markFailed('All push subscriptions pruned by push service (404/410)', DeliveryStatus::Bounced);
+
             return;
         }
 

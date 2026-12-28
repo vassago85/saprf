@@ -3,7 +3,10 @@
 namespace App\Jobs;
 
 use App\Enums\AnnouncementStatus;
+use App\Enums\DeliveryChannel;
+use App\Enums\DeliveryStatus;
 use App\Models\Announcement;
+use App\Models\AnnouncementDelivery;
 use App\Services\Announcements\AnnouncementPublisher;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -40,11 +43,23 @@ class ResolveAudienceJob implements ShouldQueue
 
         if (! $announcement) {
             Log::warning('ResolveAudienceJob: announcement not found', ['id' => $this->announcementId]);
+
             return;
         }
 
         if ($announcement->status === AnnouncementStatus::Cancelled) {
             Log::info('ResolveAudienceJob: announcement was cancelled before resolve', ['id' => $announcement->id]);
+
+            return;
+        }
+
+        if ($announcement->status === AnnouncementStatus::Sent) {
+            Log::info('ResolveAudienceJob: announcement already sent; skipping a second audience freeze', ['id' => $announcement->id]);
+
+            if ($this->hasQueuedOutboundDeliveries($announcement)) {
+                DispatchAnnouncementJob::dispatch($announcement->id);
+            }
+
             return;
         }
 
@@ -56,5 +71,14 @@ class ResolveAudienceJob implements ShouldQueue
         ]);
 
         DispatchAnnouncementJob::dispatch($announcement->id);
+    }
+
+    private function hasQueuedOutboundDeliveries(Announcement $announcement): bool
+    {
+        return AnnouncementDelivery::query()
+            ->whereHas('recipient', fn ($query) => $query->where('announcement_id', $announcement->id))
+            ->whereIn('channel', [DeliveryChannel::Mail, DeliveryChannel::WebPush])
+            ->where('status', DeliveryStatus::Queued)
+            ->exists();
     }
 }
