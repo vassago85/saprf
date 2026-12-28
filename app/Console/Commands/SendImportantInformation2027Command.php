@@ -105,10 +105,13 @@ class SendImportantInformation2027Command extends Command
         $this->ensureBroadcastAudience($existing);
 
         if ($existing->status === AnnouncementStatus::Sending || $existing->status->isEditable()) {
-            $this->sendFiltered($existing->fresh(), $resolver);
-            $this->info("Sent \"{$existing->title}\" to every member, including free members.");
+            if ($this->sendFiltered($existing->fresh(), $resolver)) {
+                $this->info("Sent \"{$existing->title}\" to every member, including free members.");
 
-            return self::SUCCESS;
+                return self::SUCCESS;
+            }
+
+            $existing->refresh();
         }
 
         $added = $this->addMissingEveryoneRecipients($existing->fresh(), $resolver);
@@ -243,41 +246,62 @@ MD;
         }
     }
 
-    private function sendFiltered(Announcement $announcement, AudienceResolver $resolver): void
+    private function sendFiltered(Announcement $announcement, AudienceResolver $resolver): bool
     {
-        $announcement->forceFill([
-            'status' => AnnouncementStatus::Sending,
-            'published_at' => $announcement->published_at ?? now(),
-        ])->save();
-
         $userIds = $this->broadcastUserIds($announcement->fresh(), $resolver);
+        $frozen = false;
 
-        DB::transaction(function () use ($announcement, $userIds) {
+        DB::transaction(function () use ($announcement, $userIds, &$frozen) {
+            $locked = Announcement::query()
+                ->whereKey($announcement->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            // A due scheduled notice can already have ResolveAudienceJob
+            // queued. If that job finished first, keep its snapshot and
+            // let the gap-fill path add anyone the portal send missed.
+            if ($locked->status === AnnouncementStatus::Sent) {
+                return;
+            }
+
+            $locked->forceFill([
+                'status' => AnnouncementStatus::Sending,
+                'published_at' => $locked->published_at ?? now(),
+            ])->save();
+
             foreach ($userIds as $userId) {
                 $recipient = AnnouncementRecipient::firstOrCreate([
-                    'announcement_id' => $announcement->id,
+                    'announcement_id' => $locked->id,
                     'user_id' => $userId,
                 ]);
 
                 $this->seedDeliveryRow($recipient, DeliveryChannel::Database, markSent: true);
 
-                if ($announcement->deliversVia(DeliveryChannel::Mail)) {
+                if ($locked->deliversVia(DeliveryChannel::Mail)) {
                     $this->seedDeliveryRow($recipient, DeliveryChannel::Mail);
                 }
 
-                if ($announcement->deliversVia(DeliveryChannel::WebPush)) {
+                if ($locked->deliversVia(DeliveryChannel::WebPush)) {
                     $this->seedDeliveryRow($recipient, DeliveryChannel::WebPush);
                 }
             }
 
-            $announcement->forceFill([
+            $locked->forceFill([
                 'status' => AnnouncementStatus::Sent,
-                'sent_at' => $announcement->sent_at ?? now(),
+                'sent_at' => $locked->sent_at ?? now(),
                 'recipient_count' => $userIds->count(),
             ])->save();
+
+            $frozen = true;
         });
 
+        if (! $frozen) {
+            return false;
+        }
+
         DispatchAnnouncementJob::dispatch($announcement->id);
+
+        return true;
     }
 
     /**

@@ -47,6 +47,8 @@ class ResolveAudienceJob implements ShouldQueue
             return;
         }
 
+        $announcement->refresh();
+
         if ($announcement->status === AnnouncementStatus::Cancelled) {
             Log::info('ResolveAudienceJob: announcement was cancelled before resolve', ['id' => $announcement->id]);
 
@@ -64,6 +66,14 @@ class ResolveAudienceJob implements ShouldQueue
         }
 
         $count = $publisher->freezeRecipients($announcement);
+
+        $announcement->refresh();
+
+        if ($announcement->status === AnnouncementStatus::Cancelled) {
+            Log::info('ResolveAudienceJob: announcement was cancelled during resolve', ['id' => $announcement->id]);
+
+            return;
+        }
 
         Log::info('ResolveAudienceJob: recipients frozen', [
             'announcement_id' => $announcement->id,

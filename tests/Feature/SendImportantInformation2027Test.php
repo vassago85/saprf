@@ -9,6 +9,7 @@ use App\Enums\AudienceMode;
 use App\Enums\AudienceType;
 use App\Enums\DeliveryChannel;
 use App\Enums\DeliveryStatus;
+use App\Jobs\DispatchScheduledAnnouncementsJob;
 use App\Jobs\ResolveAudienceJob;
 use App\Jobs\SendAnnouncementChunkJob;
 use App\Models\Announcement;
@@ -24,6 +25,7 @@ use Illuminate\Bus\Dispatcher;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Queue;
 
 it('emails every member the formatted 2027 Chairman notice once, including lapsed accounts and free members', function () {
     seedRoles();
@@ -799,6 +801,77 @@ it('does not let a late audience resolve add placeholder recipients after the 20
     (new ResolveAudienceJob($announcement->id))->handle(app(AnnouncementPublisher::class));
 
     expect($announcement->fresh()->recipients()->where('user_id', $placeholder->id)->exists())->toBeFalse();
+});
+
+it('does not let a due scheduled resolve add placeholders after the command freezes the 2027 notice', function () {
+    seedRoles();
+    Notification::fake();
+    Queue::fake();
+
+    $chair = User::factory()->create();
+    $chair->assignRole('chair');
+
+    $active = User::factory()->create();
+    giveActiveMembership($active);
+
+    $placeholder = User::factory()->create(['email' => 'scheduled.stub@import.saprf.local']);
+    Membership::create([
+        'user_id' => $placeholder->id,
+        'saprf_number' => 'F-SCHED',
+        'membership_type' => 'free',
+        'status' => 'active',
+        'payment_status' => 'paid',
+        'start_date' => now()->toDateString(),
+        'expiry_date' => now()->addYear()->toDateString(),
+    ]);
+
+    $announcement = Announcement::create([
+        'title' => SendImportantInformation2027Command::NOTICE_TITLE,
+        'body' => 'Dear Shooters',
+        'category' => AnnouncementCategory::Announcement,
+        'retention' => AnnouncementRetention::Permanent,
+        'priority' => AnnouncementPriority::High,
+        'requires_acknowledgement' => false,
+        'deliver_via' => [
+            DeliveryChannel::Database->value,
+            DeliveryChannel::Mail->value,
+            DeliveryChannel::WebPush->value,
+        ],
+        'status' => AnnouncementStatus::Scheduled,
+        'send_at' => now()->subMinute(),
+        'created_by' => $chair->id,
+    ]);
+    $announcement->audiences()->create([
+        'type' => AudienceType::All,
+        'mode' => AudienceMode::Include,
+        'value' => [],
+    ]);
+    $announcement->audiences()->create([
+        'type' => AudienceType::MembershipType,
+        'mode' => AudienceMode::Include,
+        'value' => ['membership_type' => 'free'],
+    ]);
+
+    (new DispatchScheduledAnnouncementsJob)->handle();
+
+    Queue::assertPushed(ResolveAudienceJob::class);
+    expect($announcement->fresh()->status)->toBe(AnnouncementStatus::Scheduled);
+
+    $queuedResolve = Announcement::query()->findOrFail($announcement->id);
+
+    $this->artisan('saprf:send-important-information-2027', ['--force' => true])
+        ->assertSuccessful();
+
+    expect($announcement->fresh()->status)->toBe(AnnouncementStatus::Sent)
+        ->and($announcement->fresh()->recipients()->where('user_id', $placeholder->id)->exists())->toBeFalse();
+
+    app(AnnouncementPublisher::class)->freezeRecipients($queuedResolve);
+    (new ResolveAudienceJob($announcement->id))->handle(app(AnnouncementPublisher::class));
+
+    $announcement->refresh();
+
+    expect($announcement->recipients()->where('user_id', $active->id)->exists())->toBeTrue()
+        ->and($announcement->recipients()->where('user_id', $placeholder->id)->exists())->toBeFalse();
 });
 
 it('refuses to send the 2027 notice when the Chair role is unassigned', function () {
