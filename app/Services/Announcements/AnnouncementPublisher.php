@@ -225,34 +225,67 @@ class AnnouncementPublisher
      */
     public function freezeRecipients(Announcement $announcement): int
     {
-        $userIds = $this->resolver->resolve($announcement->audiences()->get());
+        return DB::transaction(function () use ($announcement) {
+            $locked = Announcement::query()
+                ->whereKey($announcement->id)
+                ->lockForUpdate()
+                ->first();
 
-        DB::transaction(function () use ($announcement, $userIds) {
+            if (! $locked) {
+                return 0;
+            }
+
+            if ($locked->status === AnnouncementStatus::Cancelled) {
+                $this->syncAnnouncement($announcement, $locked);
+
+                return 0;
+            }
+
+            // The recipient list is a snapshot. Once the notice is Sent,
+            // a late ResolveAudienceJob must not resolve the audience
+            // again and add people who were left off the frozen list.
+            if ($locked->status === AnnouncementStatus::Sent) {
+                $this->syncAnnouncement($announcement, $locked);
+
+                return (int) ($locked->recipient_count ?? $locked->recipients()->count());
+            }
+
+            $userIds = $this->resolver->resolve($locked->audiences()->get());
+
             foreach ($userIds as $userId) {
                 $recipient = AnnouncementRecipient::firstOrCreate([
-                    'announcement_id' => $announcement->id,
+                    'announcement_id' => $locked->id,
                     'user_id' => $userId,
                 ]);
 
                 $this->seedDeliveryRow($recipient, DeliveryChannel::Database, markSent: true);
 
-                if ($announcement->deliversVia(DeliveryChannel::Mail)) {
+                if ($locked->deliversVia(DeliveryChannel::Mail)) {
                     $this->seedDeliveryRow($recipient, DeliveryChannel::Mail);
                 }
 
-                if ($announcement->deliversVia(DeliveryChannel::WebPush)) {
+                if ($locked->deliversVia(DeliveryChannel::WebPush)) {
                     $this->seedDeliveryRow($recipient, DeliveryChannel::WebPush);
                 }
             }
 
-            $announcement->forceFill([
+            $locked->forceFill([
                 'status' => AnnouncementStatus::Sent,
-                'sent_at' => $announcement->sent_at ?? now(),
+                'sent_at' => $locked->sent_at ?? now(),
                 'recipient_count' => $userIds->count(),
             ])->save();
-        });
 
-        return $userIds->count();
+            $this->syncAnnouncement($announcement, $locked);
+
+            return $userIds->count();
+        });
+    }
+
+    private function syncAnnouncement(Announcement $announcement, Announcement $locked): void
+    {
+        $announcement->setRawAttributes($locked->getAttributes());
+        $announcement->syncOriginal();
+        $announcement->exists = true;
     }
 
     private function seedDeliveryRow(
