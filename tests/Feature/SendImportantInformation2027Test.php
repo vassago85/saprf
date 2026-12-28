@@ -16,7 +16,7 @@ use App\Models\User;
 use App\Services\Announcements\AnnouncementPublisher;
 use Illuminate\Support\Facades\Notification;
 
-it('emails every member the formatted 2027 Chairman notice once, including lapsed accounts', function () {
+it('emails every member the formatted 2027 Chairman notice once, including lapsed accounts and free members', function () {
     seedRoles();
     Notification::fake();
 
@@ -37,6 +37,17 @@ it('emails every member the formatted 2027 Chairman notice once, including lapse
         'expiry_date' => now()->subMonth()->toDateString(),
     ]);
 
+    $free = User::factory()->create();
+    Membership::create([
+        'user_id' => $free->id,
+        'saprf_number' => 'F-2027',
+        'membership_type' => 'free',
+        'status' => 'active',
+        'payment_status' => 'paid',
+        'start_date' => now()->toDateString(),
+        'expiry_date' => now()->addYear()->toDateString(),
+    ]);
+
     $this->artisan('saprf:send-important-information-2027', ['--force' => true])
         ->assertSuccessful();
 
@@ -52,7 +63,10 @@ it('emails every member the formatted 2027 Chairman notice once, including lapse
             DeliveryChannel::Mail->value,
             DeliveryChannel::WebPush->value,
         ])
-        ->and($announcement->audiences()->first()->type)->toBe(AudienceType::All);
+        ->and($announcement->audiences()->pluck('type')->all())->toEqualCanonicalizing([
+            AudienceType::All,
+            AudienceType::MembershipType,
+        ]);
 
     expect($announcement->body)
         ->toContain('Dear Shooters')
@@ -64,7 +78,8 @@ it('emails every member the formatted 2027 Chairman notice once, including lapse
         ->toContain('Chairman-SAPRF');
 
     expect($announcement->recipients()->where('user_id', $active->id)->exists())->toBeTrue()
-        ->and($announcement->recipients()->where('user_id', $lapsed->id)->exists())->toBeTrue();
+        ->and($announcement->recipients()->where('user_id', $lapsed->id)->exists())->toBeTrue()
+        ->and($announcement->recipients()->where('user_id', $free->id)->exists())->toBeTrue();
 
     $this->artisan('saprf:send-important-information-2027', ['--force' => true])
         ->assertSuccessful()
@@ -94,6 +109,17 @@ it('emails only the members missing from an already-sent portal notice', functio
         'expiry_date' => now()->subMonth()->toDateString(),
     ]);
 
+    $free = User::factory()->create();
+    Membership::create([
+        'user_id' => $free->id,
+        'saprf_number' => 'F-GAP',
+        'membership_type' => 'free',
+        'status' => 'active',
+        'payment_status' => 'paid',
+        'start_date' => now()->toDateString(),
+        'expiry_date' => now()->addYear()->toDateString(),
+    ]);
+
     $announcement = Announcement::create([
         'title' => SendImportantInformation2027Command::NOTICE_TITLE,
         'body' => 'Dear Shooters',
@@ -119,7 +145,8 @@ it('emails only the members missing from an already-sent portal notice', functio
     app(AnnouncementPublisher::class)->sendNow($announcement);
 
     expect($announcement->fresh()->recipients()->where('user_id', $active->id)->exists())->toBeTrue()
-        ->and($announcement->fresh()->recipients()->where('user_id', $lapsed->id)->exists())->toBeFalse();
+        ->and($announcement->fresh()->recipients()->where('user_id', $lapsed->id)->exists())->toBeFalse()
+        ->and($announcement->fresh()->recipients()->where('user_id', $free->id)->exists())->toBeFalse();
 
     $this->artisan('saprf:send-important-information-2027', ['--force' => true])
         ->assertSuccessful()
@@ -129,7 +156,8 @@ it('emails only the members missing from an already-sent portal notice', functio
 
     expect($announcement->body)->toContain('## Rimfire')
         ->and($announcement->recipients()->where('user_id', $lapsed->id)->exists())->toBeTrue()
-        ->and($announcement->recipients()->count())->toBe(2);
+        ->and($announcement->recipients()->where('user_id', $free->id)->exists())->toBeTrue()
+        ->and($announcement->recipients()->count())->toBe(3);
 
     $activeRecipient = AnnouncementRecipient::query()
         ->where('announcement_id', $announcement->id)

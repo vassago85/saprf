@@ -25,9 +25,10 @@ use Illuminate\Support\Facades\DB;
 /**
  * One-off Chairman notice for the 2027 season (28 December 2026).
  *
- * Audience is "Everyone": every user with a real SAPRF membership,
- * including lapsed and expired members. That is the federation-wide
- * list of shooters the announcement pipeline can email.
+ * Audience is every user with a membership row: paid members
+ * (including lapsed and expired) plus free / non-member accounts.
+ * The portal "Everyone" rule leaves free members out, so this
+ * command adds a Free membership-type include as well.
  *
  * If the portal already published "Important information - 2027",
  * this command keeps that row, formats the body, and emails only
@@ -52,7 +53,7 @@ class SendImportantInformation2027Command extends Command
     protected $signature = 'saprf:send-important-information-2027
         {--force : Skip the confirmation prompt}';
 
-    protected $description = 'Email every SAPRF member the Chairman\'s 2027 important-information notice (idempotent).';
+    protected $description = 'Email every SAPRF member, including free members, the Chairman\'s 2027 important-information notice (idempotent).';
 
     public function handle(AnnouncementPublisher $publisher, AudienceResolver $resolver): int
     {
@@ -66,9 +67,9 @@ class SendImportantInformation2027Command extends Command
             ->where('status', '!=', AnnouncementStatus::Cancelled)
             ->first();
 
-        $this->line("Sending as {$chair->name} (Chair) to every member, including lapsed accounts.");
+        $this->line("Sending as {$chair->name} (Chair) to every member, including lapsed accounts and free members.");
 
-        if (! $this->option('force') && ! $this->confirm('Email the Chairman\'s 2027 important-information notice to every member now?')) {
+        if (! $this->option('force') && ! $this->confirm('Email the Chairman\'s 2027 important-information notice to every member, including free members, now?')) {
             $this->warn('Nothing sent.');
 
             return self::FAILURE;
@@ -77,7 +78,7 @@ class SendImportantInformation2027Command extends Command
         if (! $existing) {
             $announcement = $this->createDraft($chair);
             $publisher->sendNow($announcement);
-            $this->info("Sent \"{$announcement->title}\" to every member.");
+            $this->info("Sent \"{$announcement->title}\" to every member, including free members.");
 
             return self::SUCCESS;
         }
@@ -95,11 +96,11 @@ class SendImportantInformation2027Command extends Command
             'deliver_via' => $this->deliverVia(),
         ])->save();
 
-        $this->ensureEveryoneAudience($existing);
+        $this->ensureBroadcastAudience($existing);
 
         if ($existing->status->isEditable()) {
             $publisher->sendNow($existing->fresh());
-            $this->info("Sent \"{$existing->title}\" to every member.");
+            $this->info("Sent \"{$existing->title}\" to every member, including free members.");
 
             return self::SUCCESS;
         }
@@ -107,7 +108,7 @@ class SendImportantInformation2027Command extends Command
         $added = $this->addMissingEveryoneRecipients($existing->fresh(), $resolver);
 
         if ($added->isEmpty()) {
-            $this->info("Already {$existing->status->value}: \"{$existing->title}\" (#{$existing->id}). Every available member is already on the recipient list. Body formatted. Nothing re-mailed.");
+            $this->info("Already {$existing->status->value}: \"{$existing->title}\" (#{$existing->id}). Every available member, including free members, is already on the recipient list. Body formatted. Nothing re-mailed.");
 
             return self::SUCCESS;
         }
@@ -183,7 +184,7 @@ MD;
             'created_by' => $chair->id,
         ]);
 
-        $this->ensureEveryoneAudience($announcement);
+        $this->ensureBroadcastAudience($announcement);
 
         return $announcement;
     }
@@ -200,28 +201,41 @@ MD;
         ];
     }
 
-    private function ensureEveryoneAudience(Announcement $announcement): void
+    private function ensureBroadcastAudience(Announcement $announcement): void
     {
         $hasEveryone = $announcement->audiences()
             ->where('type', AudienceType::All)
             ->where('mode', AudienceMode::Include)
             ->exists();
 
-        if ($hasEveryone) {
-            return;
+        if (! $hasEveryone) {
+            $announcement->audiences()->create([
+                'type' => AudienceType::All,
+                'mode' => AudienceMode::Include,
+                'value' => [],
+            ]);
         }
 
-        $announcement->audiences()->create([
-            'type' => AudienceType::All,
-            'mode' => AudienceMode::Include,
-            'value' => [],
-        ]);
+        $hasFreeMembers = $announcement->audiences()
+            ->where('type', AudienceType::MembershipType)
+            ->where('mode', AudienceMode::Include)
+            ->get()
+            ->contains(fn ($rule) => ($rule->value['membership_type'] ?? null) === 'free');
+
+        if (! $hasFreeMembers) {
+            $announcement->audiences()->create([
+                'type' => AudienceType::MembershipType,
+                'mode' => AudienceMode::Include,
+                'value' => ['membership_type' => 'free'],
+            ]);
+        }
     }
 
     /**
-     * Add members who belong on the Everyone list but were not frozen
-     * when the portal send ran. Existing recipient rows stay untouched
-     * so nobody is mailed twice.
+     * Add members who belong on the broadcast list but were not frozen
+     * when the portal send ran. That list is Everyone plus free
+     * members. Existing recipient rows stay untouched so nobody is
+     * mailed twice.
      *
      * @return Collection<int, int>
      */
