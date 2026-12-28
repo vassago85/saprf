@@ -8,12 +8,17 @@ use App\Enums\AnnouncementStatus;
 use App\Enums\AudienceMode;
 use App\Enums\AudienceType;
 use App\Enums\DeliveryChannel;
+use App\Enums\DeliveryStatus;
+use App\Jobs\SendAnnouncementChunkJob;
 use App\Models\Announcement;
 use App\Models\AnnouncementDelivery;
 use App\Models\AnnouncementRecipient;
 use App\Models\Membership;
 use App\Models\User;
+use App\Notifications\Channels\WebPushChannel;
+use App\Notifications\FederationAnnouncementNotification;
 use App\Services\Announcements\AnnouncementPublisher;
+use App\Services\SettingsService;
 use Illuminate\Support\Facades\Notification;
 
 it('emails every member the formatted 2027 Chairman notice once, including lapsed accounts and free members', function () {
@@ -41,6 +46,32 @@ it('emails every member the formatted 2027 Chairman notice once, including lapse
     Membership::create([
         'user_id' => $free->id,
         'saprf_number' => 'F-2027',
+        'membership_type' => 'free',
+        'status' => 'active',
+        'payment_status' => 'paid',
+        'start_date' => now()->toDateString(),
+        'expiry_date' => now()->addYear()->toDateString(),
+    ]);
+
+    $placeholder = User::factory()->create(['email' => 'stub.member@import.saprf.local']);
+    Membership::create([
+        'user_id' => $placeholder->id,
+        'saprf_number' => 'F-STUB',
+        'membership_type' => 'free',
+        'status' => 'active',
+        'payment_status' => 'paid',
+        'start_date' => now()->toDateString(),
+        'expiry_date' => now()->addYear()->toDateString(),
+    ]);
+
+    $junior = User::factory()->create([
+        'email' => 'managed-junior-ab12cd@managed.saprf.co.za',
+        'is_managed_account' => true,
+        'parent_id' => $free->id,
+    ]);
+    Membership::create([
+        'user_id' => $junior->id,
+        'saprf_number' => 'F-JUNIOR',
         'membership_type' => 'free',
         'status' => 'active',
         'payment_status' => 'paid',
@@ -79,7 +110,9 @@ it('emails every member the formatted 2027 Chairman notice once, including lapse
 
     expect($announcement->recipients()->where('user_id', $active->id)->exists())->toBeTrue()
         ->and($announcement->recipients()->where('user_id', $lapsed->id)->exists())->toBeTrue()
-        ->and($announcement->recipients()->where('user_id', $free->id)->exists())->toBeTrue();
+        ->and($announcement->recipients()->where('user_id', $free->id)->exists())->toBeTrue()
+        ->and($announcement->recipients()->where('user_id', $placeholder->id)->exists())->toBeFalse()
+        ->and($announcement->recipients()->where('user_id', $junior->id)->exists())->toBeFalse();
 
     $this->artisan('saprf:send-important-information-2027', ['--force' => true])
         ->assertSuccessful()
@@ -113,6 +146,17 @@ it('emails only the members missing from an already-sent portal notice', functio
     Membership::create([
         'user_id' => $free->id,
         'saprf_number' => 'F-GAP',
+        'membership_type' => 'free',
+        'status' => 'active',
+        'payment_status' => 'paid',
+        'start_date' => now()->toDateString(),
+        'expiry_date' => now()->addYear()->toDateString(),
+    ]);
+
+    $placeholder = User::factory()->create(['email' => 'gap.stub@import.saprf.local']);
+    Membership::create([
+        'user_id' => $placeholder->id,
+        'saprf_number' => 'F-GAP-STUB',
         'membership_type' => 'free',
         'status' => 'active',
         'payment_status' => 'paid',
@@ -157,6 +201,7 @@ it('emails only the members missing from an already-sent portal notice', functio
     expect($announcement->body)->toContain('## Rimfire')
         ->and($announcement->recipients()->where('user_id', $lapsed->id)->exists())->toBeTrue()
         ->and($announcement->recipients()->where('user_id', $free->id)->exists())->toBeTrue()
+        ->and($announcement->recipients()->where('user_id', $placeholder->id)->exists())->toBeFalse()
         ->and($announcement->recipients()->count())->toBe(3);
 
     $activeRecipient = AnnouncementRecipient::query()
@@ -168,6 +213,184 @@ it('emails only the members missing from an already-sent portal notice', functio
         ->where('announcement_recipient_id', $activeRecipient->id)
         ->where('channel', DeliveryChannel::Mail)
         ->count())->toBe(1);
+});
+
+it('refuses to gap-fill a retracted 2027 notice', function () {
+    seedRoles();
+    Notification::fake();
+
+    $chair = User::factory()->create();
+    $chair->assignRole('chair');
+
+    $active = User::factory()->create();
+    giveActiveMembership($active);
+
+    $free = User::factory()->create();
+    Membership::create([
+        'user_id' => $free->id,
+        'saprf_number' => 'F-RETRACT',
+        'membership_type' => 'free',
+        'status' => 'active',
+        'payment_status' => 'paid',
+        'start_date' => now()->toDateString(),
+        'expiry_date' => now()->addYear()->toDateString(),
+    ]);
+
+    $announcement = Announcement::create([
+        'title' => SendImportantInformation2027Command::NOTICE_TITLE,
+        'body' => 'Dear Shooters',
+        'category' => AnnouncementCategory::Announcement,
+        'retention' => AnnouncementRetention::Permanent,
+        'priority' => AnnouncementPriority::High,
+        'requires_acknowledgement' => false,
+        'deliver_via' => [
+            DeliveryChannel::Database->value,
+            DeliveryChannel::Mail->value,
+            DeliveryChannel::WebPush->value,
+        ],
+        'status' => AnnouncementStatus::Draft,
+        'created_by' => $chair->id,
+    ]);
+
+    $announcement->audiences()->create([
+        'type' => AudienceType::ActiveMembers,
+        'mode' => AudienceMode::Include,
+        'value' => [],
+    ]);
+
+    app(AnnouncementPublisher::class)->sendNow($announcement);
+
+    $announcement->forceFill([
+        'retracted_at' => now(),
+        'retracted_by' => $chair->id,
+        'retraction_reason' => 'Sent in error — corrected version to follow.',
+    ])->save();
+
+    $this->artisan('saprf:send-important-information-2027', ['--force' => true])
+        ->expectsOutputToContain('retracted')
+        ->assertFailed();
+
+    expect($announcement->fresh()->body)->toBe('Dear Shooters')
+        ->and($announcement->fresh()->recipients()->where('user_id', $free->id)->exists())->toBeFalse();
+});
+
+it('resumes queued gap-fill mail when a previous run added recipients but did not dispatch', function () {
+    seedRoles();
+    Notification::fake();
+
+    $chair = User::factory()->create();
+    $chair->assignRole('chair');
+
+    $active = User::factory()->create();
+    giveActiveMembership($active);
+
+    $free = User::factory()->create();
+    Membership::create([
+        'user_id' => $free->id,
+        'saprf_number' => 'F-RETRY',
+        'membership_type' => 'free',
+        'status' => 'active',
+        'payment_status' => 'paid',
+        'start_date' => now()->toDateString(),
+        'expiry_date' => now()->addYear()->toDateString(),
+    ]);
+
+    $announcement = Announcement::create([
+        'title' => SendImportantInformation2027Command::NOTICE_TITLE,
+        'body' => 'Dear Shooters',
+        'category' => AnnouncementCategory::Announcement,
+        'retention' => AnnouncementRetention::Permanent,
+        'priority' => AnnouncementPriority::High,
+        'requires_acknowledgement' => false,
+        'deliver_via' => [
+            DeliveryChannel::Database->value,
+            DeliveryChannel::Mail->value,
+            DeliveryChannel::WebPush->value,
+        ],
+        'status' => AnnouncementStatus::Draft,
+        'created_by' => $chair->id,
+    ]);
+
+    $announcement->audiences()->create([
+        'type' => AudienceType::ActiveMembers,
+        'mode' => AudienceMode::Include,
+        'value' => [],
+    ]);
+
+    app(AnnouncementPublisher::class)->sendNow($announcement);
+    $announcement->refresh();
+
+    $recipient = AnnouncementRecipient::create([
+        'announcement_id' => $announcement->id,
+        'user_id' => $free->id,
+    ]);
+    $recipient->forceFill([
+        'created_at' => $announcement->sent_at->copy()->addSeconds(2),
+        'updated_at' => $announcement->sent_at->copy()->addSeconds(2),
+    ])->save();
+
+    AnnouncementDelivery::create([
+        'announcement_recipient_id' => $recipient->id,
+        'channel' => DeliveryChannel::Database,
+        'status' => DeliveryStatus::Sent,
+        'sent_at' => now(),
+    ]);
+    AnnouncementDelivery::create([
+        'announcement_recipient_id' => $recipient->id,
+        'channel' => DeliveryChannel::Mail,
+        'status' => DeliveryStatus::Queued,
+    ]);
+    AnnouncementDelivery::create([
+        'announcement_recipient_id' => $recipient->id,
+        'channel' => DeliveryChannel::WebPush,
+        'status' => DeliveryStatus::Queued,
+    ]);
+
+    $this->artisan('saprf:send-important-information-2027', ['--force' => true])
+        ->assertSuccessful()
+        ->expectsOutputToContain('Resumed queued mail');
+
+    Notification::assertSentTo($free, FederationAnnouncementNotification::class);
+});
+
+it('does not send a chunk job twice for a delivery that already left the queue', function () {
+    Notification::fake();
+    seedRoles();
+
+    $exco = User::factory()->create(['email_verified_at' => now()]);
+    $exco->assignRole(['exco', 'member']);
+    $member = User::factory()->create();
+    giveActiveMembership($member);
+
+    $announcement = Announcement::create([
+        'title' => 'Chunk idempotency',
+        'body' => 'Body',
+        'category' => AnnouncementCategory::Announcement,
+        'priority' => 'normal',
+        'status' => AnnouncementStatus::Sending,
+        'created_by' => $exco->id,
+        'deliver_via' => [
+            DeliveryChannel::Database->value,
+            DeliveryChannel::Mail->value,
+        ],
+    ]);
+    $announcement->audiences()->create([
+        'type' => AudienceType::ActiveMembers,
+        'mode' => AudienceMode::Include,
+        'value' => [],
+    ]);
+
+    app(AnnouncementPublisher::class)->freezeRecipients($announcement);
+
+    $job = new SendAnnouncementChunkJob(
+        $announcement->id,
+        DeliveryChannel::Mail->value,
+        [$member->id],
+    );
+    $job->handle(app(SettingsService::class), app(WebPushChannel::class));
+    $job->handle(app(SettingsService::class), app(WebPushChannel::class));
+
+    Notification::assertSentToTimes($member, FederationAnnouncementNotification::class, 1);
 });
 
 it('refuses to send the 2027 notice when the Chair role is unassigned', function () {

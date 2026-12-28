@@ -16,8 +16,8 @@ use App\Models\Announcement;
 use App\Models\AnnouncementDelivery;
 use App\Models\AnnouncementRecipient;
 use App\Models\User;
-use App\Services\Announcements\AnnouncementPublisher;
 use App\Services\Announcements\AudienceResolver;
+use App\Services\GuestShooterService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -29,6 +29,10 @@ use Illuminate\Support\Facades\DB;
  * (including lapsed and expired) plus free / non-member accounts.
  * The portal "Everyone" rule leaves free members out, so this
  * command adds a Free membership-type include as well.
+ *
+ * Placeholder import and managed-junior mailboxes are left off the
+ * send: those addresses are not real inboxes. Members who already
+ * have a recipient row from the portal send stay on that list.
  *
  * If the portal already published "Important information - 2027",
  * this command keeps that row, formats the body, and emails only
@@ -55,7 +59,7 @@ class SendImportantInformation2027Command extends Command
 
     protected $description = 'Email every SAPRF member, including free members, the Chairman\'s 2027 important-information notice (idempotent).';
 
-    public function handle(AnnouncementPublisher $publisher, AudienceResolver $resolver): int
+    public function handle(AudienceResolver $resolver): int
     {
         $chair = $this->chair();
         if (! $chair) {
@@ -77,10 +81,16 @@ class SendImportantInformation2027Command extends Command
 
         if (! $existing) {
             $announcement = $this->createDraft($chair);
-            $publisher->sendNow($announcement);
+            $this->sendFiltered($announcement, $resolver);
             $this->info("Sent \"{$announcement->title}\" to every member, including free members.");
 
             return self::SUCCESS;
+        }
+
+        if ($existing->isRetracted()) {
+            $this->error("\"{$existing->title}\" (#{$existing->id}) was retracted. Nothing sent.");
+
+            return self::FAILURE;
         }
 
         if ($existing->status === AnnouncementStatus::Sending) {
@@ -99,23 +109,35 @@ class SendImportantInformation2027Command extends Command
         $this->ensureBroadcastAudience($existing);
 
         if ($existing->status->isEditable()) {
-            $publisher->sendNow($existing->fresh());
+            $this->sendFiltered($existing->fresh(), $resolver);
             $this->info("Sent \"{$existing->title}\" to every member, including free members.");
 
             return self::SUCCESS;
         }
 
-        $added = $this->addMissingEveryoneRecipients($existing->fresh(), $resolver);
+        if ($this->originalFanOutStillQueued($existing)) {
+            $this->error("\"{$existing->title}\" (#{$existing->id}) is still handing mail to the queue. Wait for that to finish, then run this again.");
 
-        if ($added->isEmpty()) {
+            return self::FAILURE;
+        }
+
+        $added = $this->addMissingEveryoneRecipients($existing->fresh(), $resolver);
+        $pending = $this->pendingGapFillUserIds($existing->fresh());
+        $toDispatch = $added->merge($pending)->unique()->values();
+
+        if ($toDispatch->isEmpty()) {
             $this->info("Already {$existing->status->value}: \"{$existing->title}\" (#{$existing->id}). Every available member, including free members, is already on the recipient list. Body formatted. Nothing re-mailed.");
 
             return self::SUCCESS;
         }
 
-        $this->dispatchMissingDeliveries($existing->fresh(), $added);
+        $this->dispatchMissingDeliveries($existing->fresh(), $toDispatch);
 
-        $this->info("Emailed {$added->count()} additional member(s) who were missing from \"{$existing->title}\" (#{$existing->id}).");
+        if ($added->isEmpty()) {
+            $this->info("Resumed queued mail for {$toDispatch->count()} member(s) on \"{$existing->title}\" (#{$existing->id}).");
+        } else {
+            $this->info("Emailed {$added->count()} additional member(s) who were missing from \"{$existing->title}\" (#{$existing->id}).");
+        }
 
         return self::SUCCESS;
     }
@@ -231,17 +253,88 @@ MD;
         }
     }
 
+    private function sendFiltered(Announcement $announcement, AudienceResolver $resolver): void
+    {
+        $announcement->forceFill([
+            'status' => AnnouncementStatus::Sending,
+            'published_at' => $announcement->published_at ?? now(),
+        ])->save();
+
+        $userIds = $this->broadcastUserIds($announcement->fresh(), $resolver);
+
+        DB::transaction(function () use ($announcement, $userIds) {
+            foreach ($userIds as $userId) {
+                $recipient = AnnouncementRecipient::firstOrCreate([
+                    'announcement_id' => $announcement->id,
+                    'user_id' => $userId,
+                ]);
+
+                $this->seedDeliveryRow($recipient, DeliveryChannel::Database, markSent: true);
+
+                if ($announcement->deliversVia(DeliveryChannel::Mail)) {
+                    $this->seedDeliveryRow($recipient, DeliveryChannel::Mail);
+                }
+
+                if ($announcement->deliversVia(DeliveryChannel::WebPush)) {
+                    $this->seedDeliveryRow($recipient, DeliveryChannel::WebPush);
+                }
+            }
+
+            $announcement->forceFill([
+                'status' => AnnouncementStatus::Sent,
+                'sent_at' => $announcement->sent_at ?? now(),
+                'recipient_count' => $userIds->count(),
+            ])->save();
+        });
+
+        DispatchAnnouncementJob::dispatch($announcement->id);
+    }
+
+    /**
+     * The portal marks a notice Sent as soon as recipients are frozen,
+     * before the original dispatcher has queued the chunk jobs. Gap-fill
+     * in that window would let both dispatchers enqueue the new members.
+     */
+    private function originalFanOutStillQueued(Announcement $announcement): bool
+    {
+        if (! $announcement->sent_at) {
+            return false;
+        }
+
+        $originalRecipientIds = $announcement->recipients()
+            ->where('created_at', '<=', $announcement->sent_at)
+            ->pluck('id');
+
+        if ($originalRecipientIds->isEmpty()) {
+            return false;
+        }
+
+        $originalMailStillQueued = AnnouncementDelivery::query()
+            ->whereIn('announcement_recipient_id', $originalRecipientIds)
+            ->whereIn('channel', [DeliveryChannel::Mail, DeliveryChannel::WebPush])
+            ->where('status', DeliveryStatus::Queued)
+            ->exists();
+
+        $originalMailAlreadyMoved = AnnouncementDelivery::query()
+            ->whereIn('announcement_recipient_id', $originalRecipientIds)
+            ->whereIn('channel', [DeliveryChannel::Mail, DeliveryChannel::WebPush])
+            ->where('status', '!=', DeliveryStatus::Queued)
+            ->exists();
+
+        return $originalMailStillQueued && ! $originalMailAlreadyMoved;
+    }
+
     /**
      * Add members who belong on the broadcast list but were not frozen
      * when the portal send ran. That list is Everyone plus free
-     * members. Existing recipient rows stay untouched so nobody is
-     * mailed twice.
+     * members with a real inbox. Existing recipient rows stay
+     * untouched so nobody is mailed twice.
      *
      * @return Collection<int, int>
      */
     private function addMissingEveryoneRecipients(Announcement $announcement, AudienceResolver $resolver): Collection
     {
-        $everyone = $resolver->resolve($announcement->audiences()->get());
+        $everyone = $this->broadcastUserIds($announcement, $resolver);
         $already = $announcement->recipients()->pluck('user_id')->map(fn ($id) => (int) $id);
         $missing = $everyone->diff($already)->values();
 
@@ -255,6 +348,10 @@ MD;
                     'announcement_id' => $announcement->id,
                     'user_id' => $userId,
                 ]);
+
+                if ($recipient->wasRecentlyCreated) {
+                    $this->stampGapFillRecipient($recipient, $announcement);
+                }
 
                 $this->seedDeliveryRow($recipient, DeliveryChannel::Database, markSent: true);
 
@@ -273,6 +370,81 @@ MD;
         });
 
         return $missing;
+    }
+
+    /**
+     * Recipients added after the original send keep a created_at later
+     * than sent_at, so a retry can find queued gap-fill mail without
+     * re-dispatching the original fan-out.
+     *
+     * @return Collection<int, int>
+     */
+    private function pendingGapFillUserIds(Announcement $announcement): Collection
+    {
+        if (! $announcement->sent_at) {
+            return collect();
+        }
+
+        return AnnouncementRecipient::query()
+            ->where('announcement_id', $announcement->id)
+            ->where('created_at', '>', $announcement->sent_at)
+            ->whereHas('deliveries', function ($query) {
+                $query->whereIn('channel', [DeliveryChannel::Mail, DeliveryChannel::WebPush])
+                    ->where('status', DeliveryStatus::Queued);
+            })
+            ->pluck('user_id')
+            ->map(fn ($id) => (int) $id)
+            ->values();
+    }
+
+    private function stampGapFillRecipient(AnnouncementRecipient $recipient, Announcement $announcement): void
+    {
+        $stamp = now();
+
+        if ($announcement->sent_at && $stamp->lte($announcement->sent_at)) {
+            $stamp = $announcement->sent_at->copy()->addSecond();
+        }
+
+        $recipient->forceFill([
+            'created_at' => $stamp,
+            'updated_at' => $stamp,
+        ])->save();
+    }
+
+    /**
+     * @return Collection<int, int>
+     */
+    private function broadcastUserIds(Announcement $announcement, AudienceResolver $resolver): Collection
+    {
+        $ids = $resolver->resolve($announcement->audiences()->get());
+
+        if ($ids->isEmpty()) {
+            return $ids;
+        }
+
+        return User::query()
+            ->whereIn('id', $ids)
+            ->get(['id', 'email'])
+            ->filter(fn (User $user) => $this->hasAvailableEmail($user))
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->sort()
+            ->values();
+    }
+
+    private function hasAvailableEmail(User $user): bool
+    {
+        $email = strtolower(trim((string) $user->email));
+
+        if ($email === '' || ! filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            return false;
+        }
+
+        if (str_ends_with($email, '@'.GuestShooterService::PLACEHOLDER_EMAIL_DOMAIN)) {
+            return false;
+        }
+
+        return ! str_ends_with($email, '@managed.saprf.co.za');
     }
 
     /**

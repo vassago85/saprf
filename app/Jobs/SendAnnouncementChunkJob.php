@@ -7,7 +7,6 @@ use App\Enums\DeliveryChannel;
 use App\Enums\DeliveryStatus;
 use App\Models\Announcement;
 use App\Models\AnnouncementDelivery;
-use App\Models\NotificationPreference;
 use App\Models\User;
 use App\Notifications\Channels\WebPushChannel;
 use App\Notifications\FederationAnnouncementNotification;
@@ -56,6 +55,7 @@ class SendAnnouncementChunkJob implements ShouldQueue
 
         if (! $announcement) {
             Log::warning('SendAnnouncementChunkJob: announcement gone', ['id' => $this->announcementId]);
+
             return;
         }
 
@@ -77,8 +77,13 @@ class SendAnnouncementChunkJob implements ShouldQueue
                 continue;
             }
 
+            if ($delivery->status !== DeliveryStatus::Queued) {
+                continue;
+            }
+
             if (! $user) {
                 $delivery->markFailed('User not found at send time.');
+
                 continue;
             }
 
@@ -118,16 +123,19 @@ class SendAnnouncementChunkJob implements ShouldQueue
             // captured on the announcement so we know whether this bit
             // matters (Policy change / Urgent bypass the kill switch).
             $delivery->markFailed('Mail suppressed by notifications_enabled=false');
+
             return;
         }
 
         if (! $this->userWantsMailFor($user, $announcement->category)) {
             $delivery->markFailed('Recipient muted this category');
+
             return;
         }
 
         if (empty($user->email)) {
             $delivery->markFailed('Recipient has no deliverable email address');
+
             return;
         }
 
@@ -139,10 +147,12 @@ class SendAnnouncementChunkJob implements ShouldQueue
         if (! $announcement->category->isMandatory()) {
             if ($user->email_bounced_at !== null) {
                 $delivery->markFailed('Email address hard-bounced previously; skipped', DeliveryStatus::Bounced);
+
                 return;
             }
             if ($user->email_complained_at !== null) {
                 $delivery->markFailed('Recipient marked previous SAPRF mail as spam; skipped', DeliveryStatus::Bounced);
+
                 return;
             }
         }
@@ -159,6 +169,7 @@ class SendAnnouncementChunkJob implements ShouldQueue
     {
         if (! $this->userWantsPushFor($user, $announcement->category)) {
             $delivery->markFailed('Recipient muted push for this category');
+
             return;
         }
 
@@ -166,11 +177,13 @@ class SendAnnouncementChunkJob implements ShouldQueue
 
         if ($result['sent'] > 0) {
             $delivery->markSent();
+
             return;
         }
 
         if ($result['pruned'] > 0 && $result['sent'] === 0) {
             $delivery->markFailed('All push subscriptions pruned by push service (404/410)', DeliveryStatus::Bounced);
+
             return;
         }
 
