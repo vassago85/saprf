@@ -93,12 +93,6 @@ class SendImportantInformation2027Command extends Command
             return self::FAILURE;
         }
 
-        if ($existing->status === AnnouncementStatus::Sending) {
-            $this->error("\"{$existing->title}\" (#{$existing->id}) is still sending. Wait for it to finish, then run this again.");
-
-            return self::FAILURE;
-        }
-
         $existing->forceFill([
             'body' => self::formattedBody(),
             'priority' => AnnouncementPriority::High,
@@ -108,17 +102,17 @@ class SendImportantInformation2027Command extends Command
 
         $this->ensureBroadcastAudience($existing);
 
-        if ($existing->status->isEditable()) {
+        if ($existing->status === AnnouncementStatus::Sending || $existing->status->isEditable()) {
             $this->sendFiltered($existing->fresh(), $resolver);
             $this->info("Sent \"{$existing->title}\" to every member, including free members.");
 
             return self::SUCCESS;
         }
 
+        $resumedOriginalFanOut = false;
         if ($this->originalFanOutStillQueued($existing)) {
-            $this->error("\"{$existing->title}\" (#{$existing->id}) is still handing mail to the queue. Wait for that to finish, then run this again.");
-
-            return self::FAILURE;
+            DispatchAnnouncementJob::dispatch($existing->id);
+            $resumedOriginalFanOut = true;
         }
 
         $added = $this->addMissingEveryoneRecipients($existing->fresh(), $resolver);
@@ -126,7 +120,11 @@ class SendImportantInformation2027Command extends Command
         $toDispatch = $added->merge($pending)->unique()->values();
 
         if ($toDispatch->isEmpty()) {
-            $this->info("Already {$existing->status->value}: \"{$existing->title}\" (#{$existing->id}). Every available member, including free members, is already on the recipient list. Body formatted. Nothing re-mailed.");
+            if ($resumedOriginalFanOut) {
+                $this->info("Resumed queued mail for \"{$existing->title}\" (#{$existing->id}).");
+            } else {
+                $this->info("Already {$existing->status->value}: \"{$existing->title}\" (#{$existing->id}). Every available member, including free members, is already on the recipient list. Body formatted. Nothing re-mailed.");
+            }
 
             return self::SUCCESS;
         }

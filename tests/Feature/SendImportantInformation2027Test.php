@@ -9,6 +9,7 @@ use App\Enums\AudienceMode;
 use App\Enums\AudienceType;
 use App\Enums\DeliveryChannel;
 use App\Enums\DeliveryStatus;
+use App\Jobs\ResolveAudienceJob;
 use App\Jobs\SendAnnouncementChunkJob;
 use App\Models\Announcement;
 use App\Models\AnnouncementDelivery;
@@ -391,6 +392,116 @@ it('does not send a chunk job twice for a delivery that already left the queue',
     $job->handle(app(SettingsService::class), app(WebPushChannel::class));
 
     Notification::assertSentToTimes($member, FederationAnnouncementNotification::class, 1);
+});
+
+it('resumes a 2027 send that stopped while the notice was still sending', function () {
+    seedRoles();
+    Notification::fake();
+
+    $chair = User::factory()->create();
+    $chair->assignRole('chair');
+
+    $active = User::factory()->create();
+    giveActiveMembership($active);
+
+    $announcement = Announcement::create([
+        'title' => SendImportantInformation2027Command::NOTICE_TITLE,
+        'body' => 'Dear Shooters',
+        'category' => AnnouncementCategory::Announcement,
+        'retention' => AnnouncementRetention::Permanent,
+        'priority' => AnnouncementPriority::High,
+        'requires_acknowledgement' => false,
+        'deliver_via' => [
+            DeliveryChannel::Database->value,
+            DeliveryChannel::Mail->value,
+            DeliveryChannel::WebPush->value,
+        ],
+        'status' => AnnouncementStatus::Sending,
+        'created_by' => $chair->id,
+    ]);
+
+    $this->artisan('saprf:send-important-information-2027', ['--force' => true])
+        ->assertSuccessful();
+
+    $announcement->refresh();
+
+    expect($announcement->status)->toBe(AnnouncementStatus::Sent)
+        ->and($announcement->recipients()->where('user_id', $active->id)->exists())->toBeTrue();
+
+    Notification::assertSentTo($active, FederationAnnouncementNotification::class);
+});
+
+it('resumes the original fan-out when mail was frozen but never dispatched', function () {
+    seedRoles();
+    Notification::fake();
+
+    $chair = User::factory()->create();
+    $chair->assignRole('chair');
+
+    $active = User::factory()->create();
+    giveActiveMembership($active);
+
+    $announcement = Announcement::create([
+        'title' => SendImportantInformation2027Command::NOTICE_TITLE,
+        'body' => 'Dear Shooters',
+        'category' => AnnouncementCategory::Announcement,
+        'retention' => AnnouncementRetention::Permanent,
+        'priority' => AnnouncementPriority::High,
+        'requires_acknowledgement' => false,
+        'deliver_via' => [
+            DeliveryChannel::Database->value,
+            DeliveryChannel::Mail->value,
+            DeliveryChannel::WebPush->value,
+        ],
+        'status' => AnnouncementStatus::Sending,
+        'created_by' => $chair->id,
+    ]);
+    $announcement->audiences()->create([
+        'type' => AudienceType::ActiveMembers,
+        'mode' => AudienceMode::Include,
+        'value' => [],
+    ]);
+
+    app(AnnouncementPublisher::class)->freezeRecipients($announcement);
+
+    expect($announcement->fresh()->status)->toBe(AnnouncementStatus::Sent);
+
+    $this->artisan('saprf:send-important-information-2027', ['--force' => true])
+        ->assertSuccessful()
+        ->expectsOutputToContain('Resumed queued mail');
+
+    Notification::assertSentTo($active, FederationAnnouncementNotification::class);
+});
+
+it('does not let a late audience resolve add placeholder recipients after the 2027 send', function () {
+    seedRoles();
+    Notification::fake();
+
+    $chair = User::factory()->create();
+    $chair->assignRole('chair');
+
+    $active = User::factory()->create();
+    giveActiveMembership($active);
+
+    $placeholder = User::factory()->create(['email' => 'late.stub@import.saprf.local']);
+    Membership::create([
+        'user_id' => $placeholder->id,
+        'saprf_number' => 'F-LATE',
+        'membership_type' => 'free',
+        'status' => 'active',
+        'payment_status' => 'paid',
+        'start_date' => now()->toDateString(),
+        'expiry_date' => now()->addYear()->toDateString(),
+    ]);
+
+    $this->artisan('saprf:send-important-information-2027', ['--force' => true])
+        ->assertSuccessful();
+
+    $announcement = Announcement::where('title', SendImportantInformation2027Command::NOTICE_TITLE)->firstOrFail();
+
+    (new ResolveAudienceJob($announcement->id))->handle(app(AnnouncementPublisher::class));
+
+    expect($announcement->fresh()->recipients()->where('user_id', $placeholder->id)->exists())->toBeFalse();
 });
 
 it('refuses to send the 2027 notice when the Chair role is unassigned', function () {
